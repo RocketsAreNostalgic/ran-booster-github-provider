@@ -191,9 +191,6 @@ final class ClientConsolidationTest extends TestCase {
 		foreach ( array( 'octocat/hello-world', 'RocketsAreNostalgic/.github', 'owner-1/repo_name.v2', 'a/' . str_repeat( 'r', 100 ) ) as $repo ) {
 			self::assertTrue( GitHubRepositoryIdentity::is_valid_repository( $repo ), $repo );
 			self::assertNotNull( GitHubRepositoryIdentity::encode_repository( $repo ), $repo );
-			self::assertSame( $repo, GitHubRepositoryIdentity::parse_github_url( 'https://github.com/' . $repo ), $repo );
-			self::assertSame( $repo, GitHubRepositoryIdentity::parse_github_url( 'https://github.com/' . $repo . '/', true ), $repo );
-			self::assertNull( GitHubRepositoryIdentity::parse_github_url( 'https://github.com/' . $repo . '/' ), $repo );
 		}
 
 		$invalid_repos = array(

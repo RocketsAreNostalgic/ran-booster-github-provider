@@ -110,7 +110,7 @@ or impurity metadata rather than removing the behavioral assertion.
 WPCS suppression guards require exact diagnostic identifiers and non-empty reasons.
 Every block disable is rejected. Existing host-fixture global identities and
 process-local CLI gate variables retain only occurrence-local allowances; new
-variables, functions, classes, methods and constants remain checked. The five filesystem/bootstrap, public-artifact and hostile-JSON fixture
+variables, functions, classes, methods and constants remain checked. The remaining filesystem/bootstrap, public-artifact and JSON fixture
 cohorts use occurrence-local allowances, with actual-fixture outside controls.
 Removing the prior spans exposed 12 structural/foreign-function/JSON diagnostics
 and 142 global-variable diagnostics; these are exposure counts, not defect counts.

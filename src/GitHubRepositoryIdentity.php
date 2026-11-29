@@ -5,13 +5,11 @@ declare(strict_types=1);
 namespace RAN\BoosterGitHubProvider\V1;
 
 /**
- * Canonical validator and encoder for GitHub owners, repositories and repository URLs.
+ * Canonical validator and encoder for GitHub owners and repositories.
  *
  * @internal
  */
 final class GitHubRepositoryIdentity {
-
-	private const GITHUB_URL_PREFIX = 'https://github.com/';
 
 	public static function is_valid_owner( mixed $owner ): bool {
 		return is_string( $owner )
@@ -52,22 +50,5 @@ final class GitHubRepositoryIdentity {
 		list( $owner, $name ) = explode( '/', $repository, 2 );
 
 		return rawurlencode( $owner ) . '/' . rawurlencode( $name );
-	}
-
-	public static function parse_github_url( mixed $url, bool $allow_trailing_slash = false ): ?string {
-		if ( ! is_string( $url ) || ! str_starts_with( $url, self::GITHUB_URL_PREFIX ) ) {
-			return null;
-		}
-
-		$repository = substr( $url, strlen( self::GITHUB_URL_PREFIX ) );
-		if ( $allow_trailing_slash && str_ends_with( $repository, '/' ) ) {
-			$repository = substr( $repository, 0, -1 );
-		}
-
-		return self::is_valid_repository( $repository ) ? $repository : null;
-	}
-
-	public static function is_valid_github_url( mixed $url, bool $allow_trailing_slash = false ): bool {
-		return null !== self::parse_github_url( $url, $allow_trailing_slash );
 	}
 }
