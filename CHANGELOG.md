@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.0-beta.32](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/compare/v1.0.0-beta.31...v1.0.0-beta.32) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **workflow:** retire workflow assistance and pack fetch ([#163](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/163))
+
+### Code Refactoring
+
+* **workflow:** retire workflow assistance and pack fetch ([#163](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/163)) ([9b4116e](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/commit/9b4116ef955282630e79dad0da7cc35d7944db95))
+
 ## [1.0.0-beta.31](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/compare/v1.0.0-beta.30...v1.0.0-beta.31) (2026-11-29)
 
 
