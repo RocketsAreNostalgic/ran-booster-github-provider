@@ -26,16 +26,6 @@ final class ModuleDependencyBoundaryTest extends TestCase {
 	);
 
 	private const ALLOWED_IMPORTS = array(
-		'RAN\Activity\ActivityProgress',
-		'RAN\BoosterGitHubProvider\V1\GitHubHttpClient',
-		'RAN\BoosterGitHubProvider\V1\GitHubRepositoryIdentity',
-		'RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\GitHubRepositoryClient',
-		'RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\GitHubRepositoryReleaseWorkflow',
-		'RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\SetupRecordStore',
-		'RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\SourceReadyAssessor',
-		'RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\TemplatePackRepositoryClient',
-		'RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\WorkflowApplicationCoordinator',
-		'RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\WorkflowAssistanceState',
 		'RAN\UpdaterSupport\V1\RepositoryRelativePath',
 		'RAN\RepositoryProvider\Admin\CredentialFieldMetadata',
 		'RAN\RepositoryProvider\Admin\CredentialKindMetadata',
@@ -92,12 +82,6 @@ final class ModuleDependencyBoundaryTest extends TestCase {
 		'RAN\RepositoryProvider\RepositoryReleaseNativeTargetStatus',
 		'RAN\RepositoryProvider\RepositoryReleaseNativeTargets',
 		'RAN\RepositoryProvider\RepositoryReleaseReadUnavailable',
-		'RAN\RepositoryProvider\RepositoryReleaseWorkflowManagementV4',
-		'RAN\RepositoryProvider\RepositoryReleaseWorkflowPreflight',
-		'RAN\RepositoryProvider\RepositoryReleaseWorkflowPreview',
-		'RAN\RepositoryProvider\RepositoryReleaseWorkflowResult',
-		'RAN\RepositoryProvider\RepositoryReleaseWorkflowStatus',
-		'RAN\RepositoryProvider\RepositoryReleaseWorkflowTarget',
 		'RAN\RepositoryProvider\RepositoryWebhookLifecycle',
 		'RAN\RepositoryProvider\RepositoryWebhookOperationResult',
 		'RAN\RepositoryProvider\RepositoryWebhookSettingsLink',
@@ -145,12 +129,14 @@ final class ModuleDependencyBoundaryTest extends TestCase {
 
 	/** @return list<string> */
 	private function module_files(): array {
-		$module         = dirname( __DIR__, 3 ) . '/src';
-		$root_files     = glob( $module . '/*.php' );
-		$workflow_files = glob( $module . '/ReleaseDeployments/WorkflowAssistance/*.php' );
-		self::assertIsArray( $root_files );
-		self::assertIsArray( $workflow_files );
-		$files = array_merge( $root_files, $workflow_files );
+		$module   = dirname( __DIR__, 3 ) . '/src';
+		$iterator = new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $module, \FilesystemIterator::SKIP_DOTS ) );
+		$files    = array();
+		foreach ( $iterator as $file ) {
+			if ( $file instanceof \SplFileInfo && 'php' === $file->getExtension() ) {
+				$files[] = $file->getPathname();
+			}
+		}
 		sort( $files );
 
 		return $files;

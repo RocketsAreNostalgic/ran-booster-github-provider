@@ -31,8 +31,8 @@ test "$(git -C "$RAN_BOOSTER_CORE_PATH" rev-parse HEAD)" = 3dd24af3147c26a13ccf1
   composer check:host
 ```
 
-This exact host is published Core `v1.0.0-beta.51`, supplying Provider API 15,
-`RepositoryWebhookLifecycle` v4 and workflow V4. PHPStan blocks at level 8 over default-inclusive production and development
+This exact host is published Core `v1.0.0-beta.51`, supplying Provider API 15 and
+`RepositoryWebhookLifecycle` v4. PHPStan blocks at level 8 over default-inclusive production and development
 profiles, including `tests/foundation-contract.php`, with unchanged WordPress extension, bootstrap
 files and PHPDoc certainty setting. No baseline or ignore list is introduced.
 Source-host qualification does not establish

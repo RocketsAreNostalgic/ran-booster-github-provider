@@ -49,7 +49,7 @@ after adoption, both load orders repeat listing and dependency-copy checks.
 
 The Example owns this consumer fixture; there is no second plugin wrapper here.
 Focused package fixtures remain for malformed responses, credential boundaries,
-archive custody, updater contracts and workflow protocols. Consumer success does
+archive custody and updater contracts. Consumer success does
 not replace those assertions or certify a retained site or browser acceptance.
 
 ## Booster consumption

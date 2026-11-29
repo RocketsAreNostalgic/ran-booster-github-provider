@@ -7,7 +7,6 @@ parameters:
 	treatPhpDocTypesAsCertain: false
 	bootstrapFiles:
 		- tests/Booster/GitHub/bootstrap.php
-		- tests/Booster/GitHub/ReleaseDeployments/WorkflowAssistance/WorkflowAssistanceTestBootstrap.php
 	paths:
 		- .
 	# Retain directly analyzed foundation contract; exclude only host/test-fixture roles.

@@ -1,7 +1,6 @@
 # RAN Booster GitHub Provider
 
-> Requires Provider API 15 / Add-on API 17 (`RepositoryWebhookLifecycle` v4, workflow V4). CI pins published Core `v1.0.0-beta.51` (`3dd24af3147c26a13ccf179e2aa1470cef81e7d9`) for the v4 contract definitions; runtime webhook management requires a Core release with the v4 caller (`RocketsAreNostalgic/ran-booster#1254`, `1.0.0-beta.52`).
-> Workflow V4 accepts optional progress-only handles. Core stores assessment and failure history; this package retains setup claims, previews and pull-request records.
+> Requires Provider API 15 / Add-on API 17 (`RepositoryWebhookLifecycle` v4). CI pins published Core `v1.0.0-beta.51` (`3dd24af3147c26a13ccf179e2aa1470cef81e7d9`) for the v4 contract definitions; runtime webhook management requires a Core release with the v4 caller (`RocketsAreNostalgic/ran-booster#1254`, `1.0.0-beta.52`), and in-plugin release-workflow assistance is retired in favour of Core's standalone tag-triggered workflow snippet (`RocketsAreNostalgic/ran-booster#1252`).
 
 `ran/booster-github-provider` is the first-party GitHub implementation for
 [RAN Booster](https://github.com/RocketsAreNostalgic/ran-booster). It is a
@@ -13,8 +12,8 @@ its runtime archive; they do not install or activate this package separately.
 
 The Provider resolves and browses GitHub repositories, prepares archives,
 validates credentials, normalizes and manages webhooks, and supplies diagnostics.
-It also lists, inspects and acquires GitHub releases, composes native update
-targets, and offers initial release-workflow setup through the V4 capability.
+It also lists, inspects and acquires GitHub releases and composes native update
+targets.
 
 Booster supplies the public provider contracts and owns registration, credential
 custody, policy, deployment orchestration and administrator screens. This package
@@ -36,12 +35,11 @@ WordPress and Provider API requirements are host contracts, not Composer checks.
 | WordPress host | WordPress 7.0+ through a compatible Booster host |
 | Outer Provider API | Exactly `15`; not compatible with API 14 or earlier |
 | Webhook lifecycle capability | Stateless `RepositoryWebhookLifecycle` (`repository-webhook-management/4`) |
-| Release-workflow capability | Initial-only `RepositoryReleaseWorkflowManagementV4` |
 | Shared repository paths | `ran/updater-support ^1.0.0-beta.4`, locked beta.9 |
 | Release updater | `ran/wp-release-updater ~1.0.0-beta.12`, locked beta.21 / runtime protocol 11 |
 
-The package version, `V1` PHP namespace, outer Provider API, workflow V4,
-template-pack API 3 and updater runtime protocol are separate contracts.
+The package version, `V1` PHP namespace, outer Provider API and updater runtime
+protocol are separate contracts.
 
 The host and Provider must resolve the same released updater dependency. Composer
 installs that shared dependency once; the host supplies its bootstrap registrar.
@@ -62,9 +60,8 @@ resolves that runtime; each retains its own locked dependency composition.
 
 This is prerelease software. Pin an immutable release and retain the consuming
 application's lockfile. Public contracts and prerelease persistence formats can
-change between betas; earlier workflow records are not promised migration
-contracts. Review [release notes](CHANGELOG.md) and the host's compatibility
-contract before adopting a different version.
+change between betas. Review [release notes](CHANGELOG.md) and the host's
+compatibility contract before adopting a different version.
 
 ## Deliberate development use
 
@@ -158,9 +155,8 @@ is the maintained Composer consumer. It uses Core's explicit replacement selecti
 and consent boundary rather than registering a second `gh` implementation.
 
 For the complete contract and lifecycle, use Core's
-[Provider extension contract](https://github.com/RocketsAreNostalgic/ran-booster/blob/main/docs/provider-extension-contract.md),
-[registration and coexistence guide](https://github.com/RocketsAreNostalgic/ran-booster/blob/main/docs/provider-registration-and-coexistence.md)
-and [release-workflow API](https://github.com/RocketsAreNostalgic/ran-booster/blob/main/docs/provider-release-workflow-api.md).
+[Provider extension contract](https://github.com/RocketsAreNostalgic/ran-booster/blob/main/docs/provider-extension-contract.md)
+and [registration and coexistence guide](https://github.com/RocketsAreNostalgic/ran-booster/blob/main/docs/provider-registration-and-coexistence.md).
 Read the revision matching your host; these main-branch links describe current
 development contracts.
 
@@ -172,16 +168,13 @@ callback bound to that exact immutable metadata object. The callback contributes
 only when Core supplies the same object as the optional ownership argument; it
 does not read credentials, inspect selection, contact GitHub, or write state.
 Construction does not otherwise register operational hooks, activate a plugin,
-bootstrap the updater, fetch GitHub data or write workflow state. The host
-supplies an already composed registrar; construction merely stores it and the
-lazy policy callable.
+bootstrap the updater or fetch GitHub data. The host supplies an already
+composed registrar; construction merely stores it and the lazy policy callable.
 
 Registration and later capability calls are separate lifecycle steps. Explicit
-operations may read credentials, make network requests, persist workflow state
-or register native update handling. Passive construction is not a promise that
-all provider methods are side-effect free. Core retains orchestration and final
-mutation authority; initial workflow assistance is not an automatic update or
-repair engine.
+operations may read credentials, make network requests or register native update
+handling. Passive construction is not a promise that all provider methods are
+side-effect free. Core retains orchestration and final mutation authority.
 
 ## Support and contributing
 
@@ -261,9 +254,10 @@ when the updater supplies both fields. Core owns normalization and screening.
 Inspection also forwards the updater's bounded `digest_missing` reason via
 `RepositoryReleaseInspectionRejected`.
 
-Provider API 15, stateless `RepositoryWebhookLifecycle` (`repository-webhook-management/4`)
-and workflow V4 replace earlier API 14 / webhook v3 / workflow V3 contracts.
-Core owns webhook installation storage, durable assessment/failure history and
+Provider API 15 and stateless `RepositoryWebhookLifecycle`
+(`repository-webhook-management/4`) replace earlier API 14 / webhook v3
+contracts, and in-plugin release-workflow assistance (`RepositoryReleaseWorkflowManagementV3`/`V4`)
+is retired. Core owns webhook installation storage, durable activity history and
 replacement selection (`ProviderRegistry::supersede_github`); `GitHubProvider::create()`
 keeps passive construction and guarded operation lifetime.
 

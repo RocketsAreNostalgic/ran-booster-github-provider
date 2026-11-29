@@ -57,7 +57,7 @@ test "$(git -C "$RAN_BOOSTER_CORE_PATH" rev-parse HEAD)" = 3dd24af3147c26a13ccf1
 CI pins and verifies the certified Booster revision before running those host-backed gates, separately verifies the host contract, validates mutable PR release classification, and exposes one terminal `quality` fan-in. Do not make the host-independent `composer check` gate depend implicitly on an unverified local Booster checkout.
 
 The certified host is published Core `v1.0.0-beta.51` revision
-`3dd24af3147c26a13ccf179e2aa1470cef81e7d9`, with Provider API 15, `RepositoryWebhookLifecycle` v4 and workflow V4.
+`3dd24af3147c26a13ccf179e2aa1470cef81e7d9`, with Provider API 15 and `RepositoryWebhookLifecycle` v4.
 PHPStan blocks at level 8 over both default-inclusive production and development profiles.
 The original production profile keeps test declarations isolated; the complementary
 development profile discovers the root and excludes only src (analyzed by production),
@@ -81,13 +81,6 @@ Do not manually create/move release tags, bypass failed release checks, or reint
 ## Agent/tooling boundary
 
 Do not invoke Blacksmith [code]smith or Autofix/AI-agent features. Blacksmith may be used only as ordinary GitHub Actions runner infrastructure when a reviewed workflow selects it. Diagnose CI from GitHub Actions evidence directly.
-
-The actual producer exchange regression also executes the generated build and
-verification scripts in disposable local Git repositories for both package types,
-then compares two generated ZIPs byte-for-byte. Host-backed tests therefore need
-Bash, Git, jq, zip, unzip and shasum alongside PHP/ZipArchive. No remote repository
-or installed site is modified by these tests. The runtime allowlist contains only
-sorted explicit paths; human guidance lives in RELEASE-STARTER.md.
 
 Production analysis starts at the repository root. Reviewed root fixture roles
 (`tests/Booster`, `tests/Support`, `tests/fixtures`, host-contract and discovery
@@ -117,7 +110,7 @@ or impurity metadata rather than removing the behavioral assertion.
 WPCS suppression guards require exact diagnostic identifiers and non-empty reasons.
 Every block disable is rejected. Existing host-fixture global identities and
 process-local CLI gate variables retain only occurrence-local allowances; new
-variables, functions, classes, methods and constants remain checked. The five filesystem/bootstrap, public-artifact and hostile-JSON fixture
+variables, functions, classes, methods and constants remain checked. The remaining filesystem/bootstrap, public-artifact and JSON fixture
 cohorts use occurrence-local allowances, with actual-fixture outside controls.
 Removing the prior spans exposed 12 structural/foreign-function/JSON diagnostics
 and 142 global-variable diagnostics; these are exposure counts, not defect counts.

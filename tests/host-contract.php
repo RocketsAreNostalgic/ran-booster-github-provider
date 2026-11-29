@@ -17,12 +17,6 @@ use RAN\RepositoryProvider\RepositoryLookupRequest;
 use RAN\RepositoryProvider\RepositoryProvider;
 use RAN\RepositoryProvider\RepositoryReleaseArtifact;
 use RAN\RepositoryProvider\RepositoryReleaseArtifactCustody;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowManagementV4;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowPreflight;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowPreview;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowResult;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowStatus;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowTarget;
 use RAN\RepositoryProvider\RepositoryWebhookLifecycle;
 use RAN\RepositoryProvider\RepositoryWebhookOperationResult;
 
@@ -88,13 +82,13 @@ function ran_booster_github_provider_assert_method( string $interface_name, stri
 
 // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Retain this process-local CLI gate binding; this script never enters the WordPress runtime.
 $contracts = array(
-	RepositoryProvider::class                    => array(
+	RepositoryProvider::class               => array(
 		'get_metadata'             => array( array(), ProviderMetadata::class ),
 		'get_provider_diagnostics' => array( array(), ProviderDiagnostics::class ),
 		'resolve_repository'       => array( array( array( 'request', RepositoryLookupRequest::class ) ), RepositoryDescriptor::class ),
 		'prepare_archive'          => array( array( array( 'request', ArchiveRequest::class ) ), PreparedArchive::class ),
 	),
-	RepositoryReleaseArtifact::class             => array(
+	RepositoryReleaseArtifact::class        => array(
 		'discard'         => array( array(), 'bool' ),
 		'handoff_to_core' => array( array(), RepositoryReleaseArtifactCustody::class ),
 		'version'         => array( array(), 'string' ),
@@ -102,7 +96,7 @@ $contracts = array(
 		'main_file'       => array( array(), 'string' ),
 		'identifier'      => array( array( array( 'package_type', 'string' ) ), 'string' ),
 	),
-	RepositoryReleaseArtifactCustody::class      => array(
+	RepositoryReleaseArtifactCustody::class => array(
 		'inspect'      => array( array( array( 'inspection', 'callable' ) ), 'mixed' ),
 		'discard'      => array( array(), 'bool' ),
 		'resolved_ref' => array( array(), 'string' ),
@@ -110,14 +104,7 @@ $contracts = array(
 		'size'         => array( array(), 'int' ),
 		'sha256'       => array( array(), 'string' ),
 	),
-	RepositoryReleaseWorkflowManagementV4::class => array(
-		'workflow_status'  => array( array( array( 'target', RepositoryReleaseWorkflowTarget::class ) ), RepositoryReleaseWorkflowStatus::class ),
-		'workflow_preview' => array( array( array( 'target', RepositoryReleaseWorkflowTarget::class ), array( 'key', 'string' ) ), '?' . RepositoryReleaseWorkflowPreview::class ),
-		'workflow_inspect' => array( array( array( 'target', RepositoryReleaseWorkflowTarget::class ), array( 'channel', 'string' ), array( 'preflight', RepositoryReleaseWorkflowPreflight::class ), array( 'credential_id', '?string' ), array( 'progress', '?RAN\\Activity\\ActivityProgress' ) ), RepositoryReleaseWorkflowResult::class ),
-		'workflow_setup'   => array( array( array( 'target', RepositoryReleaseWorkflowTarget::class ), array( 'key', 'string' ), array( 'confirmation', 'string' ), array( 'preflight', RepositoryReleaseWorkflowPreflight::class ), array( 'credential_id', '?string' ), array( 'progress', '?RAN\\Activity\\ActivityProgress' ) ), RepositoryReleaseWorkflowResult::class ),
-		'workflow_outcome' => array( array( array( 'target', RepositoryReleaseWorkflowTarget::class ), array( 'credential_id', '?string' ), array( 'progress', '?RAN\\Activity\\ActivityProgress' ) ), RepositoryReleaseWorkflowResult::class ),
-	),
-	RepositoryWebhookLifecycle::class            => array(
+	RepositoryWebhookLifecycle::class       => array(
 		'upsert' => array(
 			array(
 				array( 'repository_id', 'string' ),
@@ -180,12 +167,6 @@ foreach ( $contracts as $interface_name => $methods ) {
 	}
 }
 
-if ( 4 !== ( new ReflectionClass( RepositoryReleaseWorkflowManagementV4::class ) )->getConstant( 'RELEASE_WORKFLOW_API_VERSION' ) ) {
-	throw new RuntimeException( 'Unexpected release-workflow API generation.' );
-}
-if ( ! ( new ReflectionClass( RepositoryReleaseWorkflowManagementV4::class ) )->isSubclassOf( ProviderCapability::class ) ) {
-	throw new RuntimeException( 'Release workflow V4 must remain a provider capability.' );
-}
 if ( 'repository-webhook-management' !== ( new ReflectionClass( RepositoryWebhookLifecycle::class ) )->getConstant( 'OPERATION' )
 	|| 4 !== ( new ReflectionClass( RepositoryWebhookLifecycle::class ) )->getConstant( 'VERSION' )
 	|| ! ( new ReflectionClass( RepositoryWebhookLifecycle::class ) )->isSubclassOf( ProviderCapability::class )

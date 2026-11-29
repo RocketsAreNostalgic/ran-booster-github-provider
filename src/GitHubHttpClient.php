@@ -16,10 +16,8 @@ use DateTimeZone;
  */
 final class GitHubHttpClient {
 
-	public const API_ORIGIN           = 'https://api.github.com';
-	public const API_VERSION          = '2022-11-28';
-	public const WORKFLOW_API_VERSION = '2026-03-10';
-	public const HTTP_DATE_FORMAT     = 'D, d M Y H:i:s \G\M\T';
+	public const API_VERSION      = '2022-11-28';
+	public const HTTP_DATE_FORMAT = 'D, d M Y H:i:s \G\M\T';
 
 	/** @var list<int> */
 	public const REDIRECT_STATUSES = array( 301, 302, 303, 307, 308 );
