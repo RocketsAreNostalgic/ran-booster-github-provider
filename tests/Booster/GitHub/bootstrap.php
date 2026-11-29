@@ -55,10 +55,9 @@ spl_autoload_register(
 			require $ran_booster_root . '/RAN/Provider/ProviderCapability.php';
 			return;
 		}
-		if ( 'RAN\\PackageSubdirectory' === $class_name ) {
-			// RepositoryDescriptor remains a host contract and reaches the Core
-			// wrapper transitively; GitHub implementation code no longer imports it.
-			require $ran_booster_root . '/RAN/PackageSubdirectory.php';
+		if ( 'RAN\\WPBranchUpdater\\V1\\Contract\\PreparedPackageArtifact' === $class_name ) {
+			$vendor_contract = $ran_booster_root . '/vendor/ran/wp-branch-updater/src/Contract/PreparedPackageArtifact.php';
+			require is_file( $vendor_contract ) ? $vendor_contract : dirname( __DIR__, 2 ) . '/Support/PreparedPackageArtifact.php';
 			return;
 		}
 		if ( 'RAN\\PackageArtifactLimit' === $class_name ) {

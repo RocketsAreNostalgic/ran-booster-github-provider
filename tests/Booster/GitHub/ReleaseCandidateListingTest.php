@@ -106,24 +106,21 @@ final class ReleaseCandidateListingTest extends TestCase {
 		);
 
 		self::assertCount( 1, $result->candidates );
-		if ( property_exists( RepositoryReleaseCandidateList::class, 'search_exhausted' ) && property_exists( RepositoryReleaseCandidateList::class, 'diagnostics' ) ) {
-			$fields = get_object_vars( $result );
-			self::assertFalse( $fields['search_exhausted'] );
-			self::assertSame(
-				array(
-					'scanned_count' => 2,
-					'dropped_count' => 1,
-					'drops'         => array(
-						array(
-							'reason' => 'release_draft',
-							'tag'    => 'v1.2.3',
-						),
+		self::assertFalse( $result->search_exhausted );
+		self::assertSame(
+			array(
+				'scanned_count' => 2,
+				'dropped_count' => 1,
+				'drops'         => array(
+					array(
+						'reason' => 'release_draft',
+						'tag'    => 'v1.2.3',
 					),
-					'truncated'     => false,
 				),
-				$fields['diagnostics']
-			);
-		}
+				'truncated'     => false,
+			),
+			$result->diagnostics
+		);
 		self::assertCount( 1, NeutralReleaseUpdaterFixtures::requests() );
 	}
 
@@ -248,13 +245,11 @@ final class ReleaseCandidateListingTest extends TestCase {
 				} else {
 					self::assertInstanceOf( RepositoryReleaseReadUnavailable::class, $exception );
 					self::assertSame( 'GitHub release listing is rate limited.', $exception->getMessage() );
-					if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-						$carried = \RAN\RepositoryProvider\ProviderFailure::carried( $exception );
-						self::assertNotNull( $carried );
-						self::assertSame( 'rate_limited', $carried->reason );
-						self::assertSame( 30, $carried->retry_after );
-						self::assertNull( $carried->http_status );
-					}
+					$carried = \RAN\RepositoryProvider\ProviderFailure::carried( $exception );
+					self::assertNotNull( $carried );
+					self::assertSame( 'rate_limited', $carried->reason );
+					self::assertSame( 30, $carried->retry_after );
+					self::assertNull( $carried->http_status );
 				}
 			}
 		}

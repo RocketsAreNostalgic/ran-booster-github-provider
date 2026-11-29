@@ -16,10 +16,9 @@ clamped to 86400 seconds. Null means no delay was supplied. Zero, negative,
 non-integer and malformed values are rejected. Inspection and acquisition retain
 their existing strict retry and cleanup validation.
 
-When Core's optional `ProviderFailure` and read carrier member exist, the listing
-exception carries `rate_limited` and the bounded delay. No HTTP status is invented.
-Older hosts retain the plain exception and legacy code 502. Compatibility
-construction bridges the old three-argument and new four-argument constructors.
+The listing exception carries `ProviderFailure` with `rate_limited`, the
+bounded delay, and `release_updater.rate_limited` as `source_code`. No HTTP
+status is invented.
 
 Tests run the public provider through the locked updater with GitHub HTTP 429,
 401/403/404, HTTP 500 and WordPress transport-error fixtures. Separate public
@@ -29,5 +28,4 @@ Null retries, oversized delays and the listing-inapplicable `invalid_release`,
 provider-boundary cases, not native listing results from the locked updater.
 Its bootstrap rejects null retries and those four listing codes; its runtime
 normalises oversized delays to `operation_failed`. These fixtures do not prove
-native outcomes the producer cannot publish. CI also runs both listing suites
-against the released Core carrier. Skipped-release reporting remains separate.
+native outcomes the producer cannot publish. Skipped-release reporting remains separate.

@@ -6,7 +6,6 @@ namespace RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use RAN\BoosterGitHubProvider\V1\CoreContractBridge;
 use RAN\BoosterGitHubProvider\V1\CredentialPolicy;
 use RAN\BoosterGitHubProvider\V1\GitHubHttpClient;
 use RAN\BoosterGitHubProvider\V1\GitHubProvider;
@@ -21,16 +20,9 @@ use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\ReleaseDeployments\Workflo
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\EmptyAuthenticatedWebhookDeliveryEvidenceReader;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\RepositoryResolverSecretsStub;
 use RAN\BoosterGitHubProvider\V1\WebhookPolicy;
-use RAN\RepositoryProvider\CredentialValidationResult;
 use RAN\RepositoryProvider\InvalidCredentialInput;
 use RAN\RepositoryProvider\InvalidWebhookInput;
-use RAN\RepositoryProvider\ProviderFailure;
-use RAN\RepositoryProvider\ProviderRequestFailed;
 use RAN\RepositoryProvider\RepositoryReference;
-use RAN\RepositoryProvider\RepositoryReleaseCandidateList;
-use RAN\RepositoryProvider\RepositoryReleaseReadUnavailable;
-use RAN\RepositoryProvider\WebhookEnvelope;
-use RAN\RepositoryProvider\WebhookRejected;
 use RuntimeException;
 
 final class ClientConsolidationTest extends TestCase {
@@ -257,7 +249,7 @@ final class ClientConsolidationTest extends TestCase {
 
 			$client_rejected = false;
 			try {
-				$webhook_client->assess_setup( '101', $invalid, 'token-value' );
+				$webhook_client->check( '101', $invalid, 'https://site.example/hook', 'token-value' );
 			} catch ( RuntimeException ) {
 				$client_rejected = true;
 			}
@@ -308,41 +300,6 @@ final class ClientConsolidationTest extends TestCase {
 		}
 
 		self::assertSame( array(), $found );
-	}
-
-	public function test_core_contract_bridge_supports_active_host_without_reflection(): void {
-		$probe = CoreContractBridge::webhook_probe( '12345' );
-		self::assertInstanceOf( WebhookEnvelope::class, $probe );
-		self::assertTrue( $probe->is_probe() );
-
-		$ignored = CoreContractBridge::webhook_ignored( 'ignored_type' );
-		self::assertInstanceOf( WebhookEnvelope::class, $ignored );
-		self::assertTrue( $ignored->is_ignored() );
-
-		$rejected = CoreContractBridge::webhook_rejected( 401, 'Webhook authentication failed.', 'scope_mismatch' );
-		self::assertInstanceOf( WebhookRejected::class, $rejected );
-		self::assertSame( 401, $rejected->get_status_code() );
-
-		$list = CoreContractBridge::release_candidate_list( array(), true, false, null );
-		self::assertInstanceOf( RepositoryReleaseCandidateList::class, $list );
-		self::assertSame( array(), $list->candidates );
-
-		$read_unavailable = CoreContractBridge::release_read_unavailable( 'GitHub release listing is rate limited.', 502, 'rate_limited', 30, 'release_updater.rate_limited' );
-		self::assertInstanceOf( RepositoryReleaseReadUnavailable::class, $read_unavailable );
-		self::assertSame( 502, $read_unavailable->getCode() );
-
-		$fs_error = CoreContractBridge::filesystem_unsupported( 'GitHub release listing requires a direct filesystem.' );
-		self::assertSame( 501, $fs_error->getCode() );
-
-		$request_error = CoreContractBridge::request_failed( 'rate_limited', 429, 60 );
-		$validation    = CoreContractBridge::credential_validation_failure( 'rate_limited', 'rate_limited', 429, 60 );
-		self::assertSame( CredentialValidationResult::RATE_LIMITED, $validation->reason );
-		if ( class_exists( ProviderFailure::class ) && class_exists( ProviderRequestFailed::class ) ) {
-			self::assertInstanceOf( ProviderRequestFailed::class, $request_error );
-			self::assertInstanceOf( RepositoryReleaseReadUnavailable::class, $fs_error );
-		} else {
-			self::assertNull( $request_error );
-		}
 	}
 
 	public function test_consolidated_json_duplicate_key_and_template_pack_identity_validators(): void {

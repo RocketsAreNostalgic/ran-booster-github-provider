@@ -9,24 +9,24 @@ require_once __DIR__ . '/Support/RepositoryResolverWordPressFunctions.php';
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RAN\BoosterGitHubProvider\V1\GitHubProvider;
-use RAN\RepositoryProvider\RepositoryWebhookOperationResult;
-use RuntimeException;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\EmptyAuthenticatedWebhookDeliveryEvidenceReader;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\RepositoryResolverSecretsStub;
+use RAN\RepositoryProvider\RepositoryWebhookOperationResult;
+use RuntimeException;
 
 final class GitHubProviderWebhookManagementTest extends TestCase {
 
 	private const SAVED_TOKEN = 'saved-token-canary';
 	private const SECRET      = 'signing-secret-canary';
 
-	/** @return iterable<string, array{string}> */
+	/** @return iterable<string, array{'upsert-create'|'upsert-repair'|'check'|'ping'|'delete'}> */
 	public static function management_credential_sources(): iterable {
-		foreach ( array( 'setup', 'check', 'reconfigure', 'remove', 'test' ) as $operation ) {
+		foreach ( array( 'upsert-create', 'upsert-repair', 'check', 'ping', 'delete' ) as $operation ) {
 			yield $operation . ' with saved credential' => array( $operation );
 		}
 	}
 
-	/** @param 'setup'|'check'|'reconfigure'|'remove'|'test' $operation */
+	/** @param 'upsert-create'|'upsert-repair'|'check'|'ping'|'delete' $operation */
 	#[DataProvider( 'management_credential_sources' )]
 	public function test_management_operation_uses_the_selected_saved_credential( string $operation ): void {
 		$store    = new RepositoryResolverSecretsStub( array( 'saved-profile' => self::SAVED_TOKEN ) );
@@ -81,7 +81,7 @@ final class GitHubProviderWebhookManagementTest extends TestCase {
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue( array() );
 
 		try {
-			$provider->check( '101', 'owner/example', '55', 'https://site.example/hook', $profile );
+			$provider->check( '101', 'owner/example', 'https://site.example/hook', $profile );
 			self::fail( 'Invalid credential selection must fail closed.' );
 		} catch ( RuntimeException $exception ) {
 			self::assertSame( 400, $exception->getCode() );
@@ -103,72 +103,60 @@ final class GitHubProviderWebhookManagementTest extends TestCase {
 		return $provider;
 	}
 
-	/** @param 'setup'|'check'|'reconfigure'|'remove'|'test' $operation */
+	/** @param 'upsert-create'|'upsert-repair'|'check'|'ping'|'delete' $operation */
 	private function operate( GitHubProvider $provider, string $operation, ?string $profile ): RepositoryWebhookOperationResult {
 		return match ( $operation ) {
-			'setup' => $provider->setup( '101', 'owner/example', 'https://site.example/hook', $profile, self::SECRET ),
-			'check' => $provider->check( '101', 'owner/example', '55', 'https://site.example/hook', $profile ),
-			'reconfigure' => $provider->reconfigure( '101', 'owner/example', '55', 'https://site.example/hook', $profile, self::SECRET ),
-			'remove' => $provider->remove( '101', 'owner/example', '55', 'https://site.example/hook', $profile ),
-			'test' => $provider->test( '101', 'owner/example', '55', 'https://site.example/hook', $profile ),
+			'upsert-create', 'upsert-repair' => $provider->upsert( '101', 'owner/example', 'https://site.example/hook', $profile, self::SECRET ),
+			'check'                          => $provider->check( '101', 'owner/example', 'https://site.example/hook', $profile ),
+			'ping'                           => $provider->ping( '101', 'owner/example', 'https://site.example/hook', $profile ),
+			'delete'                         => $provider->delete( '101', 'owner/example', 'https://site.example/hook', $profile ),
 		};
 	}
 
 	/**
-	 * @param 'setup'|'check'|'reconfigure'|'remove'|'test' $operation
+	 * @param 'upsert-create'|'upsert-repair'|'check'|'ping'|'delete' $operation
 	 * @return list<array<string, mixed>>
 	 */
 	private function responses_for( string $operation ): array {
-		$hook            = $this->hook();
-		$ping_deliveries = array(
-			array(
-				'id'          => 56,
-				'event'       => 'ping',
-				'status_code' => 204,
-			),
-		);
+		$repo = $this->response( 200, array( 'id' => 101 ), array( 'x-oauth-scopes' => 'admin:repo_hook' ) );
+		$hook = $this->hook();
 
 		return match ( $operation ) {
-			'setup' => array( $this->response( 200, array() ), $this->response( 201, $hook ), $this->response( 200, $hook ) ),
-			'check' => array( $this->response( 200, $hook ) ),
-			'reconfigure' => array( $this->response( 200, $hook ), $this->response( 200, $hook ), $this->response( 200, $hook ) ),
-			'remove' => array( $this->response( 200, $hook ), $this->response( 204, array() ), $this->response( 404, array() ) ),
-			'test' => array(
-				$this->response( 200, $hook ),
-				$this->response( 200, array() ),
-				$this->response( 204, array() ),
-				$this->response( 200, $ping_deliveries ),
-			),
+			'upsert-create' => array( $repo, $this->response( 200, array() ), $this->response( 201, $hook ), $this->response( 200, $hook ) ),
+			'upsert-repair' => array( $repo, $this->response( 200, array( $hook ) ), $this->response( 200, $hook ), $this->response( 200, $hook ) ),
+			'check'         => array( $repo, $this->response( 200, array( $hook ) ) ),
+			'ping'          => array( $repo, $this->response( 200, array( $hook ) ), $this->response( 204, array() ) ),
+			'delete'        => array( $repo, $this->response( 200, array( $hook ) ), $this->response( 204, array() ), $this->response( 200, array() ) ),
 		};
 	}
 
 	/**
-	 * @param 'setup'|'check'|'reconfigure'|'remove'|'test' $operation
+	 * @param 'upsert-create'|'upsert-repair'|'check'|'ping'|'delete' $operation
 	 * @return array{code:string,methods:list<string>,mutation?:int}
 	 */
 	private function operation_expectation( string $operation ): array {
 		return match ( $operation ) {
-			'setup' => array(
+			'upsert-create' => array(
 				'code'     => 'configured_pending_delivery',
-				'methods'  => array( 'GET', 'POST', 'GET' ),
-				'mutation' => 1,
+				'methods'  => array( 'GET', 'GET', 'POST', 'GET' ),
+				'mutation' => 2,
 			),
-			'check' => array(
+			'upsert-repair' => array(
+				'code'     => 'repaired_pending_delivery',
+				'methods'  => array( 'GET', 'GET', 'PATCH', 'GET' ),
+				'mutation' => 2,
+			),
+			'check'         => array(
 				'code'    => 'configuration_confirmed',
-				'methods' => array( 'GET' ),
+				'methods' => array( 'GET', 'GET' ),
 			),
-			'reconfigure' => array(
-				'code'     => 'configured_pending_delivery',
-				'methods'  => array( 'GET', 'PATCH', 'GET' ),
-				'mutation' => 1,
-			),
-			'remove' => array(
-				'code'    => 'absence_confirmed',
-				'methods' => array( 'GET', 'DELETE', 'GET' ),
-			),
-			'test' => array(
+			'ping'          => array(
 				'code'    => 'ping_requested',
-				'methods' => array( 'GET', 'POST' ),
+				'methods' => array( 'GET', 'GET', 'POST' ),
+			),
+			'delete'        => array(
+				'code'    => 'absence_confirmed',
+				'methods' => array( 'GET', 'GET', 'DELETE', 'GET' ),
 			),
 		};
 	}
@@ -186,11 +174,14 @@ final class GitHubProviderWebhookManagementTest extends TestCase {
 		);
 	}
 
-	/** @return array<string, mixed> */
-	private function response( int $status, mixed $body ): array {
+	/**
+	 * @param array<string, string> $headers
+	 * @return array<string, mixed>
+	 */
+	private function response( int $status, mixed $body, array $headers = array() ): array {
 		return array(
 			'response' => array( 'code' => $status ),
-			'headers'  => array(),
+			'headers'  => $headers,
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- Test transport fixture.
 			'body'     => json_encode( $body, JSON_THROW_ON_ERROR ),
 		);

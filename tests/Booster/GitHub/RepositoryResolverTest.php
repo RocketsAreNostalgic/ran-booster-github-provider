@@ -12,6 +12,8 @@ use PHPUnit\Framework\TestCase;
 use RAN\BoosterGitHubProvider\V1\GitHubProvider;
 use RAN\BoosterGitHubProvider\V1\RepositoryBrowser;
 use RAN\RepositoryProvider\ProviderCode;
+use RAN\RepositoryProvider\ProviderFailure;
+use RAN\RepositoryProvider\ProviderRequestFailed;
 use RAN\RepositoryProvider\RepositoryBrowseRequest;
 use RAN\RepositoryProvider\RepositoryBrowseResult;
 use RAN\RepositoryProvider\RepositoryLookupRequest;
@@ -190,7 +192,7 @@ final class RepositoryResolverTest extends TestCase {
 			$browser->repository( 'RocketsAreNostalgic/private-plugin', 'missing-profile' );
 			self::fail( 'A missing selected credential must not become an anonymous request.' );
 		} catch ( RuntimeException $exception ) {
-			self::assertSame( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ? 401 : 400, $exception->getCode() );
+			self::assertSame( 401, $exception->getCode() );
 			self::assertStringNotContainsString( 'missing-profile', $exception->getMessage() );
 			self::assertSame( array(), \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 		}
@@ -235,21 +237,16 @@ final class RepositoryResolverTest extends TestCase {
 				( new RepositoryBrowser( new RepositoryResolverSecretsStub() ) )->repository( 'fixture/rate-limited' );
 				self::fail( 'Rate-limited lookup must fail.' );
 			} catch ( RuntimeException $exception ) {
-				self::assertSame( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ? 403 : 429, $exception->getCode() );
+				self::assertSame( 403, $exception->getCode() );
 				self::assertStringNotContainsString( 'header-canary', $exception->getMessage() );
 				self::assertStringNotContainsString( 'upstream-response-canary', $exception->getMessage() );
-				if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) && class_exists( \RAN\RepositoryProvider\ProviderRequestFailed::class ) ) {
-					self::assertInstanceOf( \RAN\RepositoryProvider\ProviderRequestFailed::class, $exception );
-					$failure = \RAN\RepositoryProvider\ProviderFailure::from_throwable( $exception );
-					self::assertNotNull( $failure );
-					self::assertSame( 'rate_limited', $failure->reason );
-					self::assertSame( 403, $failure->http_status );
-					self::assertSame( $facts[2], $failure->retry_after );
-					self::assertSame( $facts[3], $failure->reset_at );
-				} else {
-					self::assertSame( RuntimeException::class, $exception::class );
-					self::assertSame( 'GitHub API rate limit has been reached. Try again later.', $exception->getMessage() );
-				}
+				self::assertInstanceOf( ProviderRequestFailed::class, $exception );
+				$failure = ProviderFailure::from_throwable( $exception );
+				self::assertNotNull( $failure );
+				self::assertSame( 'rate_limited', $failure->reason );
+				self::assertSame( 403, $failure->http_status );
+				self::assertSame( $facts[2], $failure->retry_after );
+				self::assertSame( $facts[3], $failure->reset_at );
 			}
 		}
 	}
@@ -260,8 +257,7 @@ final class RepositoryResolverTest extends TestCase {
 	#[DataProvider( 'rate_limit_response_provider' )]
 	public function test_exact_repository_maps_rate_limit_responses(
 		int $status,
-		array $headers,
-		int $expected_status
+		array $headers
 	): void {
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset(
 			$this->error_response( $status, $headers )
@@ -272,7 +268,7 @@ final class RepositoryResolverTest extends TestCase {
 			$browser->repository( 'RocketsAreNostalgic/rate-limited-plugin' );
 			self::fail( 'A failed exact-repository request must not return repository data.' );
 		} catch ( RuntimeException $exception ) {
-			self::assertSame( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ? $status : $expected_status, $exception->getCode() );
+			self::assertSame( $status, $exception->getCode() );
 			self::assertStringNotContainsString( 'upstream-response-canary', $exception->getMessage() );
 			self::assertStringNotContainsString( 'header-canary', $exception->getMessage() );
 		}
@@ -284,8 +280,7 @@ final class RepositoryResolverTest extends TestCase {
 	#[DataProvider( 'rate_limit_response_provider' )]
 	public function test_authenticated_listing_maps_rate_limit_responses(
 		int $status,
-		array $headers,
-		int $expected_status
+		array $headers
 	): void {
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset(
 			$this->error_response( $status, $headers )
@@ -298,7 +293,7 @@ final class RepositoryResolverTest extends TestCase {
 			$browser->browse( RepositoryBrowseRequest::accessible( 'listing-profile' ) );
 			self::fail( 'A failed authenticated listing must not return repository data.' );
 		} catch ( RuntimeException $exception ) {
-			self::assertSame( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ? $status : $expected_status, $exception->getCode() );
+			self::assertSame( $status, $exception->getCode() );
 			self::assertStringNotContainsString( self::TOKEN, $exception->getMessage() );
 			self::assertStringNotContainsString( 'upstream-response-canary', $exception->getMessage() );
 			self::assertStringNotContainsString( 'header-canary', $exception->getMessage() );
@@ -311,8 +306,7 @@ final class RepositoryResolverTest extends TestCase {
 	#[DataProvider( 'rate_limit_response_provider' )]
 	public function test_public_listing_maps_rate_limit_responses(
 		int $status,
-		array $headers,
-		int $expected_status
+		array $headers
 	): void {
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset(
 			$this->error_response( $status, $headers )
@@ -323,7 +317,7 @@ final class RepositoryResolverTest extends TestCase {
 			$browser->browse( RepositoryBrowseRequest::public_owner( 'RocketsAreNostalgic' ) );
 			self::fail( 'A failed public listing must not return repository data.' );
 		} catch ( RuntimeException $exception ) {
-			self::assertSame( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ? $status : $expected_status, $exception->getCode() );
+			self::assertSame( $status, $exception->getCode() );
 			self::assertStringNotContainsString( 'upstream-response-canary', $exception->getMessage() );
 			self::assertStringNotContainsString( 'header-canary', $exception->getMessage() );
 		}
@@ -423,7 +417,7 @@ final class RepositoryResolverTest extends TestCase {
 			$browser->browse( RepositoryBrowseRequest::public_owner( 'RocketsAreNostalgic', 'missing-profile' ) );
 			self::fail( 'A missing public lookup profile must not become an anonymous request.' );
 		} catch ( RuntimeException $exception ) {
-			self::assertSame( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ? 401 : 400, $exception->getCode() );
+			self::assertSame( 401, $exception->getCode() );
 			self::assertStringNotContainsString( 'missing-profile', $exception->getMessage() );
 			self::assertSame( array( 'missing-profile' ), $secrets->lookups );
 			self::assertSame( array(), \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
@@ -436,8 +430,7 @@ final class RepositoryResolverTest extends TestCase {
 	#[DataProvider( 'rate_limit_response_provider' )]
 	public function test_explicit_public_profile_never_retries_denials_anonymously(
 		int $status,
-		array $headers,
-		int $expected_status
+		array $headers
 	): void {
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset( $this->error_response( $status, $headers ) );
 		$browser = new RepositoryBrowser(
@@ -449,7 +442,7 @@ final class RepositoryResolverTest extends TestCase {
 			self::fail( 'An authenticated public lookup denial must fail closed.' );
 		} catch ( RuntimeException $exception ) {
 			$requests = \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests();
-			self::assertSame( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ? $status : $expected_status, $exception->getCode() );
+			self::assertSame( $status, $exception->getCode() );
 			self::assertCount( 1, $requests );
 			self::assertSame( 'Bearer ' . self::TOKEN, $requests[0]['arguments']['headers']['Authorization'] );
 		}
@@ -651,28 +644,27 @@ final class RepositoryResolverTest extends TestCase {
 			$browser->browse( RepositoryBrowseRequest::accessible( 'listing-profile' ) );
 			self::fail( 'An invalid repository-list response must not be accepted.' );
 		} catch ( RuntimeException $exception ) {
-			self::assertSame( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ? 502 : 422, $exception->getCode() );
+			self::assertSame( 502, $exception->getCode() );
 			self::assertStringNotContainsString( 'upstream-response-canary', $exception->getMessage() );
 		}
 	}
 
 	/**
-	 * @return array<string, array{int, array<string, string>, int}>
+	 * @return array<string, array{int, array<string, string>}>
 	 */
 	public static function rate_limit_response_provider(): array {
 		return array(
-			'explicit 429'                   => array( 429, array(), 429 ),
-			'exhausted rate-limit allowance' => array( 403, array( 'X-RateLimit-Remaining' => '0' ), 429 ),
-			'valid retry-after delay'        => array( 403, array( 'Retry-After' => '120' ), 429 ),
-			'valid retry-after date'         => array( 403, array( 'Retry-After' => 'Wed, 21 Oct 2015 07:28:00 GMT' ), 429 ),
-			'ordinary permission denial'     => array( 403, array(), 403 ),
+			'explicit 429'                   => array( 429, array() ),
+			'exhausted rate-limit allowance' => array( 403, array( 'X-RateLimit-Remaining' => '0' ) ),
+			'valid retry-after delay'        => array( 403, array( 'Retry-After' => '120' ) ),
+			'valid retry-after date'         => array( 403, array( 'Retry-After' => 'Wed, 21 Oct 2015 07:28:00 GMT' ) ),
+			'ordinary permission denial'     => array( 403, array() ),
 			'malformed rate-limit headers'   => array(
 				403,
 				array(
 					'X-RateLimit-Remaining' => 'header-canary',
 					'Retry-After'           => 'header-canary',
 				),
-				403,
 			),
 		);
 	}
@@ -766,7 +758,6 @@ final class RepositoryResolverTest extends TestCase {
 
 	#[DataProvider( 'unproven_path_access_probes' )]
 	public function test_a_credentialed_path_404_is_not_absence_until_access_is_proven( mixed $probe ): void {
-		$has_carrier = class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) && class_exists( \RAN\RepositoryProvider\ProviderRequestFailed::class );
 		foreach ( array( false, true ) as $is_private ) {
 			$reply = match ( true ) {
 				is_int( $probe ) => $this->error_response( $probe, array() ),
@@ -781,14 +772,10 @@ final class RepositoryResolverTest extends TestCase {
 				self::fail( 'A 404 without proof of access must not report the path as absent.' );
 			} catch ( RuntimeException $exception ) {
 				self::assertSame( 404, $exception->getCode() );
-				if ( $has_carrier ) {
-					$failure = \RAN\RepositoryProvider\ProviderFailure::carried( $exception );
-					self::assertNotNull( $failure );
-					self::assertSame( 'repository_not_found_or_no_access', $failure->reason );
-					self::assertSame( 404, $failure->http_status );
-				} else {
-					self::assertSame( 'GitHub could not find the repository path, or the selected credential cannot access it.', $exception->getMessage() );
-				}
+				$failure = ProviderFailure::carried( $exception );
+				self::assertNotNull( $failure );
+				self::assertSame( 'repository_not_found_or_no_access', $failure->reason );
+				self::assertSame( 404, $failure->http_status );
 				self::assertStringNotContainsString( self::TOKEN, $exception->getMessage() );
 				self::assertStringNotContainsString( 'upstream-response-canary', $exception->getMessage() );
 				self::assertCount( 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
@@ -828,18 +815,13 @@ final class RepositoryResolverTest extends TestCase {
 				$browser->path_exists( 'RocketsAreNostalgic/example-plugin', $ref, 'packages/example' );
 				self::fail( 'Unexpected successful GitHub path responses must fail closed.' );
 			} catch ( RuntimeException $failure ) {
-				if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-					self::assertSame( 'response_invalid', \RAN\RepositoryProvider\ProviderFailure::carried( $failure )?->reason );
-				} else {
-					self::assertSame( 'GitHub could not check the repository path.', $failure->getMessage() );
-				}
+				self::assertSame( 'response_invalid', ProviderFailure::carried( $failure )?->reason );
 				self::assertSame( 502, $failure->getCode() );
 			}
 		}
 	}
 
 	public function test_reports_missing_branch_only_after_current_contents_access_is_proven(): void {
-		$has_carrier = class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) && class_exists( \RAN\RepositoryProvider\ProviderRequestFailed::class );
 		foreach ( array( false, true ) as $check_identity ) {
 			$responses   = $check_identity ? array( $this->repository_identity_response( true ) ) : array();
 			$responses[] = $this->error_response( 404, array() );
@@ -856,29 +838,22 @@ final class RepositoryResolverTest extends TestCase {
 				self::fail( 'A missing branch must never resolve to another commit.' );
 			} catch ( RuntimeException $failure ) {
 				self::assertSame( 404, $failure->getCode() );
-				if ( $has_carrier ) {
-					self::assertInstanceOf( \RAN\RepositoryProvider\ProviderRequestFailed::class, $failure );
-					$reason = \RAN\RepositoryProvider\ProviderFailure::carried( $failure );
-					self::assertNotNull( $reason );
-					self::assertSame( 'ref_not_found', $reason->reason );
-					self::assertSame( 404, $reason->http_status );
-					self::assertSame( 'provider_reference_unavailable', $reason->deployment_outcome_code() );
-				} else {
-					self::assertSame( RuntimeException::class, $failure::class );
-					self::assertSame( 'GitHub could not find that repository branch, or the selected credential cannot access it.', $failure->getMessage() );
-				}
+				self::assertInstanceOf( ProviderRequestFailed::class, $failure );
+				$reason = ProviderFailure::carried( $failure );
+				self::assertNotNull( $reason );
+				self::assertSame( 'ref_not_found', $reason->reason );
+				self::assertSame( 404, $reason->http_status );
+				self::assertSame( 'provider_reference_unavailable', $reason->deployment_outcome_code() );
 				self::assertStringNotContainsString( self::TOKEN, $failure->getMessage() );
 				self::assertStringNotContainsString( 'upstream-response-canary', $failure->getMessage() );
 			}
 			$requests = \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests();
-			self::assertCount( ( $check_identity ? 2 : 1 ) + ( $has_carrier ? 1 : 0 ), $requests );
-			if ( $has_carrier ) {
-				$probe = $requests[ count( $requests ) - 1 ];
-				self::assertSame( 'https://api.github.com/repos/RocketsAreNostalgic/example-plugin/branches?per_page=1', $probe['url'] );
-				self::assertSame( 0, $probe['arguments']['redirection'] );
-				self::assertSame( 65536, $probe['arguments']['limit_response_size'] );
-				self::assertSame( 'Bearer ' . self::TOKEN, $probe['arguments']['headers']['Authorization'] );
-			}
+			self::assertCount( $check_identity ? 3 : 2, $requests );
+			$probe = $requests[ count( $requests ) - 1 ];
+			self::assertSame( 'https://api.github.com/repos/RocketsAreNostalgic/example-plugin/branches?per_page=1', $probe['url'] );
+			self::assertSame( 0, $probe['arguments']['redirection'] );
+			self::assertSame( 65536, $probe['arguments']['limit_response_size'] );
+			self::assertSame( 'Bearer ' . self::TOKEN, $probe['arguments']['headers']['Authorization'] );
 		}
 	}
 
@@ -889,13 +864,10 @@ final class RepositoryResolverTest extends TestCase {
 			self::fail( 'A gone branch must not resolve.' );
 		} catch ( RuntimeException $failure ) {
 			self::assertSame( 410, $failure->getCode() );
-			if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-				self::assertSame( 'ref_not_found', \RAN\RepositoryProvider\ProviderFailure::carried( $failure )?->reason );
-				self::assertSame( 410, \RAN\RepositoryProvider\ProviderFailure::carried( $failure )?->http_status );
-			} else {
-				self::assertSame( RuntimeException::class, $failure::class );
-				self::assertSame( 'The requested GitHub repository branch is no longer available.', $failure->getMessage() );
-			}
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'ref_not_found', $carried->reason );
+			self::assertSame( 410, $carried->http_status );
 		}
 		self::assertCount( 1, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 	}
@@ -909,14 +881,10 @@ final class RepositoryResolverTest extends TestCase {
 				( new RepositoryBrowser( new RepositoryResolverSecretsStub() ) )->current_branch_head( 'owner/example', 'old-name' );
 				self::fail( 'A branch redirect must never resolve to another branch.' );
 			} catch ( RuntimeException $failure ) {
-				if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-					self::assertSame( 'redirect_blocked', \RAN\RepositoryProvider\ProviderFailure::carried( $failure )?->reason );
-					self::assertNull( \RAN\RepositoryProvider\ProviderFailure::carried( $failure )?->http_status );
-				} else {
-					self::assertSame( RuntimeException::class, $failure::class );
-					self::assertSame( 502, $failure->getCode() );
-					self::assertSame( 'GitHub could not resolve the repository branch.', $failure->getMessage() );
-				}
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried );
+				self::assertSame( 'redirect_blocked', $carried->reason );
+				self::assertNull( $carried->http_status );
 				self::assertStringNotContainsString( 'redirect-canary', $failure->getMessage() );
 				self::assertStringNotContainsString( 'upstream-response-canary', $failure->getMessage() );
 			}
@@ -928,7 +896,6 @@ final class RepositoryResolverTest extends TestCase {
 
 	#[DataProvider( 'branch_access_probes' )]
 	public function test_branch_404_does_not_confuse_metadata_access_or_bad_probes_with_contents_access( int $status, string $body, bool $readable ): void {
-		$has_carrier = class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) && class_exists( \RAN\RepositoryProvider\ProviderRequestFailed::class );
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
 			array(
 				$this->repository_identity_response( true ),
@@ -945,17 +912,13 @@ final class RepositoryResolverTest extends TestCase {
 			self::fail( 'An inaccessible or missing branch must not resolve.' );
 		} catch ( RuntimeException $failure ) {
 			self::assertSame( 404, $failure->getCode() );
-			if ( $has_carrier ) {
-				$reason = \RAN\RepositoryProvider\ProviderFailure::carried( $failure );
-				self::assertNotNull( $reason );
-				self::assertSame( $readable ? 'ref_not_found' : 'repository_not_found_or_no_access', $reason->reason );
-				self::assertSame( 404, $reason->http_status );
-			} else {
-				self::assertSame( RuntimeException::class, $failure::class );
-			}
+			$reason = ProviderFailure::carried( $failure );
+			self::assertNotNull( $reason );
+			self::assertSame( $readable ? 'ref_not_found' : 'repository_not_found_or_no_access', $reason->reason );
+			self::assertSame( 404, $reason->http_status );
 			self::assertStringNotContainsString( 'upstream-response-canary', $failure->getMessage() );
 		}
-		self::assertCount( $has_carrier ? 3 : 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+		self::assertCount( 3, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 	}
 
 	/** @return array<string, array{int, string, bool}> */
@@ -990,11 +953,7 @@ final class RepositoryResolverTest extends TestCase {
 			self::fail( 'Transport failure must not prove branch absence.' );
 		} catch ( RuntimeException $failure ) {
 			self::assertSame( 404, $failure->getCode() );
-			if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-				self::assertSame( 'repository_not_found_or_no_access', \RAN\RepositoryProvider\ProviderFailure::carried( $failure )?->reason );
-			} else {
-				self::assertSame( RuntimeException::class, $failure::class );
-			}
+			self::assertSame( 'repository_not_found_or_no_access', ProviderFailure::carried( $failure )?->reason );
 		}
 	}
 
@@ -1021,14 +980,14 @@ final class RepositoryResolverTest extends TestCase {
 		}
 	}
 
-	/** @return array<string, array{int, array<string, string>, string, int}> */
+	/** @return array<string, array{int, array<string, string>, string}> */
 	public static function documented_failure_responses(): array {
 		// GitHub documents 401/403, private-resource 404 and primary rate-limit headers.
 		// https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api
 		return array(
-			'rejected credential'        => array( 401, array(), 'credential_rejected', 401 ),
-			'permission denied'          => array( 403, array(), 'permission_denied', 403 ),
-			'private resource ambiguity' => array( 404, array(), 'repository_not_found_or_no_access', 404 ),
+			'rejected credential'        => array( 401, array(), 'credential_rejected' ),
+			'permission denied'          => array( 403, array(), 'permission_denied' ),
+			'private resource ambiguity' => array( 404, array(), 'repository_not_found_or_no_access' ),
 			'primary rate limit'         => array(
 				403,
 				array(
@@ -1037,21 +996,19 @@ final class RepositoryResolverTest extends TestCase {
 					'x-ratelimit-reset'     => '2000000000',
 				),
 				'rate_limited',
-				429,
 			),
-			'explicit rate limit'        => array( 429, array( 'retry-after' => '120' ), 'rate_limited', 429 ),
-			'bad input'                  => array( 400, array(), 'http_4xx_other', 502 ),
-			'validation failure'         => array( 422, array(), 'http_4xx_other', 502 ),
-			'upstream unavailable'       => array( 503, array(), 'http_5xx', 502 ),
-			'upstream timeout status'    => array( 504, array(), 'http_5xx', 502 ),
-			'refused redirect'           => array( 301, array( 'location' => 'https://example.invalid/remote-canary' ), 'redirect_blocked', 502 ),
+			'explicit rate limit'        => array( 429, array( 'retry-after' => '120' ), 'rate_limited' ),
+			'bad input'                  => array( 400, array(), 'http_4xx_other' ),
+			'validation failure'         => array( 422, array(), 'http_4xx_other' ),
+			'upstream unavailable'       => array( 503, array(), 'http_5xx' ),
+			'upstream timeout status'    => array( 504, array(), 'http_5xx' ),
+			'refused redirect'           => array( 301, array( 'location' => 'https://example.invalid/remote-canary' ), 'redirect_blocked' ),
 		);
 	}
 
 	/** @param array<string, string> $headers */
 	#[DataProvider( 'documented_failure_responses' )]
-	public function test_repository_reads_and_browse_carry_documented_http_failures( int $status, array $headers, string $reason, int $legacy_status ): void {
-		$has_carrier = class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) && class_exists( \RAN\RepositoryProvider\ProviderRequestFailed::class );
+	public function test_repository_reads_and_browse_carry_documented_http_failures( int $status, array $headers, string $reason ): void {
 		foreach ( array( 'lookup', 'browse', 'branch', 'revision', 'path' ) as $operation ) {
 			$responses   = 'revision' === $operation ? array( $this->repository_identity_response() ) : array();
 			$responses[] = $this->error_response( $status, $headers );
@@ -1075,21 +1032,11 @@ final class RepositoryResolverTest extends TestCase {
 				self::fail( 'A documented failed response must not become a success.' );
 			} catch ( RuntimeException $exception ) {
 				$expected_reason = 'revision' === $operation && 422 === $status ? 'ref_not_found' : $reason;
-				$expected_legacy = match ( true ) {
-					400 === $status && in_array( $operation, array( 'branch', 'revision' ), true ) => 400,
-					422 === $status && 'revision' === $operation => 404,
-					default => $legacy_status,
-				};
-				if ( $has_carrier ) {
-					$failure = \RAN\RepositoryProvider\ProviderFailure::carried( $exception );
-					self::assertNotNull( $failure );
-					self::assertSame( $expected_reason, $failure->reason );
-					self::assertSame( 'redirect_blocked' === $expected_reason ? null : $status, $failure->http_status );
-					self::assertSame( isset( $headers['retry-after'] ) ? 120 : null, $failure->retry_after );
-				} else {
-					self::assertSame( RuntimeException::class, $exception::class );
-					self::assertSame( $expected_legacy, $exception->getCode() );
-				}
+				$failure         = ProviderFailure::carried( $exception );
+				self::assertNotNull( $failure );
+				self::assertSame( $expected_reason, $failure->reason );
+				self::assertSame( 'redirect_blocked' === $expected_reason ? null : $status, $failure->http_status );
+				self::assertSame( isset( $headers['retry-after'] ) ? 120 : null, $failure->retry_after );
 				self::assertStringNotContainsString( self::TOKEN, $exception->getMessage() );
 				self::assertStringNotContainsString( 'remote-canary', $exception->getMessage() );
 				self::assertStringNotContainsString( 'upstream-response-canary', $exception->getMessage() );
@@ -1120,15 +1067,10 @@ final class RepositoryResolverTest extends TestCase {
 					};
 					self::fail( 'A transport failure must not become success.' );
 				} catch ( RuntimeException $exception ) {
-					if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-						$failure = \RAN\RepositoryProvider\ProviderFailure::carried( $exception );
-						self::assertNotNull( $failure );
-						self::assertSame( $reason, $failure->reason );
-						self::assertNull( $failure->http_status );
-					} else {
-						self::assertSame( RuntimeException::class, $exception::class );
-						self::assertSame( 'browse' === $operation ? 504 : 502, $exception->getCode() );
-					}
+					$failure = ProviderFailure::carried( $exception );
+					self::assertNotNull( $failure );
+					self::assertSame( $reason, $failure->reason );
+					self::assertNull( $failure->http_status );
 					self::assertStringNotContainsString( $code, $exception->getMessage() );
 				}
 			}
@@ -1163,14 +1105,12 @@ final class RepositoryResolverTest extends TestCase {
 	public function test_credential_validation_preserves_factory_and_attaches_known_cause( int $status, array $headers, string $reason ): void {
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset( $this->error_response( $status, $headers ) );
 		$result  = ( new RepositoryBrowser( new RepositoryResolverSecretsStub( array( 'read-profile' => self::TOKEN ) ) ) )->validate_credential( 'read-profile' );
-		$failure = get_object_vars( $result )['failure'] ?? null;
+		$failure = $result->failure;
 		self::assertSame( 'rate_limited' === $reason ? 'rate_limited' : ( in_array( $status, array( 401, 403 ), true ) ? 'invalid' : 'unavailable' ), $result->reason );
-		if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-			self::assertInstanceOf( \RAN\RepositoryProvider\ProviderFailure::class, $failure );
-			self::assertSame( $reason, $failure->reason );
-			self::assertSame( 'redirect_blocked' === $reason ? null : $status, $failure->http_status );
-			self::assertSame( isset( $headers['retry-after'] ) ? 120 : null, $failure->retry_after );
-		}
+		self::assertInstanceOf( ProviderFailure::class, $failure );
+		self::assertSame( $reason, $failure->reason );
+		self::assertSame( 'redirect_blocked' === $reason ? null : $status, $failure->http_status );
+		self::assertSame( isset( $headers['retry-after'] ) ? 120 : null, $failure->retry_after );
 		self::assertStringNotContainsString( self::TOKEN, (string) $result->get_display_message() );
 		self::assertStringNotContainsString( 'upstream-response-canary', (string) $result->get_display_message() );
 	}
@@ -1178,12 +1118,10 @@ final class RepositoryResolverTest extends TestCase {
 	public function test_missing_credentials_and_failed_transport_keep_safe_validation_causes(): void {
 		$browser = new RepositoryBrowser( new RepositoryResolverSecretsStub( array( 'read-profile' => self::TOKEN ) ) );
 		$result  = $browser->validate_credential( 'missing-profile' );
-		$failure = get_object_vars( $result )['failure'] ?? null;
+		$failure = $result->failure;
 		self::assertSame( 'invalid', $result->reason );
-		if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-			self::assertInstanceOf( \RAN\RepositoryProvider\ProviderFailure::class, $failure );
-			self::assertSame( 'credential_missing', $failure->reason );
-		}
+		self::assertInstanceOf( ProviderFailure::class, $failure );
+		self::assertSame( 'credential_missing', $failure->reason );
 		self::assertSame( array(), \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 		foreach ( array(
 			'http_request_not_executed' => 'blocked_by_site',
@@ -1191,13 +1129,11 @@ final class RepositoryResolverTest extends TestCase {
 		) as $code => $reason ) {
 			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( $code ) );
 			$result  = $browser->validate_credential( 'read-profile' );
-			$failure = get_object_vars( $result )['failure'] ?? null;
+			$failure = $result->failure;
 			self::assertSame( 'unavailable', $result->reason );
-			if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-				self::assertInstanceOf( \RAN\RepositoryProvider\ProviderFailure::class, $failure );
-				self::assertSame( $reason, $failure->reason );
-				self::assertNull( $failure->http_status );
-			}
+			self::assertInstanceOf( ProviderFailure::class, $failure );
+			self::assertSame( $reason, $failure->reason );
+			self::assertNull( $failure->http_status );
 		}
 	}
 
@@ -1211,12 +1147,12 @@ final class RepositoryResolverTest extends TestCase {
 				)
 			);
 			$result  = ( new RepositoryBrowser( new RepositoryResolverSecretsStub( array( 'read-profile' => self::TOKEN ) ) ) )->validate_credential( 'read-profile' );
-			$failure = get_object_vars( $result )['failure'] ?? null;
+			$failure = $result->failure;
 			self::assertSame( 200 === $status, $result->is_valid() );
 			if ( 200 === $status ) {
 				self::assertSame( '2020-01-02T03:04:05Z', $result->expiry?->expires_at );
-			} elseif ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-				self::assertInstanceOf( \RAN\RepositoryProvider\ProviderFailure::class, $failure );
+			} else {
+				self::assertInstanceOf( ProviderFailure::class, $failure );
 				self::assertSame( 401 === $status ? 'credential_expired' : 'permission_denied', $failure->reason );
 				self::assertSame( 401 === $status ? '2020-01-02T03:04:05Z' : null, $failure->credential_expires_at );
 			}
@@ -1248,19 +1184,15 @@ final class RepositoryResolverTest extends TestCase {
 					$browser->browse( RepositoryBrowseRequest::accessible( 'read-profile' ) );
 				} else {
 					$result  = $browser->validate_credential( 'read-profile' );
-					$failure = get_object_vars( $result )['failure'] ?? null;
+					$failure = $result->failure;
 					self::assertSame( 'unavailable', $result->reason );
 					self::assertSame( 'credential_store_unavailable', $failure?->reason );
 					continue;
 				}
 				self::fail( 'A failed store must not become success.' );
 			} catch ( RuntimeException $failure ) {
-				if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-					self::assertSame( 'credential_store_unavailable', \RAN\RepositoryProvider\ProviderFailure::carried( $failure )?->reason );
-					self::assertStringNotContainsString( self::TOKEN, $failure->getMessage() );
-				} else {
-					self::assertSame( $store_error, $failure );
-				}
+				self::assertSame( 'credential_store_unavailable', ProviderFailure::carried( $failure )?->reason );
+				self::assertStringNotContainsString( self::TOKEN, $failure->getMessage() );
 			}
 		}
 		$guard_error = new RuntimeException( 'guard-canary', 409 );
@@ -1317,12 +1249,10 @@ final class RepositoryResolverTest extends TestCase {
 				( new RepositoryBrowser( new RepositoryResolverSecretsStub( array( 'read-profile' => self::TOKEN ) ) ) )->browse( RepositoryBrowseRequest::accessible( 'read-profile' ) );
 				self::fail( 'A malformed or oversized response must fail closed.' );
 			} catch ( RuntimeException $exception ) {
-				if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-					self::assertSame( $reason, \RAN\RepositoryProvider\ProviderFailure::carried( $exception )?->reason );
-					self::assertSame( 'provider_unavailable', \RAN\RepositoryProvider\ProviderFailure::carried( $exception )?->deployment_outcome_code() );
-				} else {
-					self::assertSame( 'oversize' === $shape ? 413 : 422, $exception->getCode() );
-				}
+				$carried = ProviderFailure::carried( $exception );
+				self::assertNotNull( $carried );
+				self::assertSame( $reason, $carried->reason );
+				self::assertSame( 'provider_unavailable', $carried->deployment_outcome_code() );
 			}
 		}
 	}
@@ -1347,13 +1277,9 @@ final class RepositoryResolverTest extends TestCase {
 			$results = ( new \RAN\BoosterGitHubProvider\V1\Diagnostics( new RepositoryBrowser( $store ) ) )->diagnose(
 				new \RAN\RepositoryProvider\ProviderDiagnosticRequest( 'read-profile', 'owner/example' )
 			);
-			if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-				self::assertSame( 'gh.repository.credential_unavailable', $results[1]->code );
-				self::assertSame( 'The saved GitHub credential is not available for this check.', $results[1]->message );
-				self::assertNotNull( $results[1]->failure );
-			} else {
-				self::assertSame( 'gh.repository.unavailable', $results[1]->code );
-			}
+			self::assertSame( 'gh.repository.credential_unavailable', $results[1]->code );
+			self::assertSame( 'The saved GitHub credential is not available for this check.', $results[1]->message );
+			self::assertNotNull( $results[1]->failure );
 			self::assertSame( array(), \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 		}
 	}

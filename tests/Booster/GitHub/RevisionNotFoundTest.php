@@ -74,7 +74,7 @@ final class RevisionNotFoundTest extends TestCase {
 		} catch ( RuntimeException $failure ) {
 			$this->assert_failure( $failure, false );
 		}
-		self::assertCount( $this->has_carrier() ? 3 : 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+		self::assertCount( 3, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 	}
 
 	public function test_manual_archive_request_without_expected_branch_reports_missing_ref(): void {
@@ -86,7 +86,7 @@ final class RevisionNotFoundTest extends TestCase {
 		} catch ( RuntimeException $failure ) {
 			$this->assert_failure( $failure, true );
 		}
-		self::assertCount( $this->has_carrier() ? 3 : 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+		self::assertCount( 3, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 	}
 
 	/** @return iterable<string, array{int}> */
@@ -127,74 +127,53 @@ final class RevisionNotFoundTest extends TestCase {
 			( new RepositoryBrowser( new RepositoryResolverSecretsStub() ) )->immutable_ref( 'owner/example', $ref, '42' );
 			self::fail( 'A 422 commit lookup must not resolve.' );
 		} catch ( RuntimeException $failure ) {
-			if ( class_exists( ProviderFailure::class ) && class_exists( ProviderRequestFailed::class ) ) {
-				self::assertInstanceOf( ProviderRequestFailed::class, $failure );
-				self::assertSame( 422, $failure->getCode() );
-				$carried = ProviderFailure::carried( $failure );
-				self::assertNotNull( $carried );
-				self::assertSame( 'ref_not_found', $carried->reason );
-				self::assertSame( 422, $carried->http_status );
-				self::assertSame( 'provider_reference_unavailable', $carried->deployment_outcome_code() );
-				self::assertNull( $carried->retry_after );
-				if ( property_exists( ProviderFailure::class, 'source_code' ) ) {
-					self::assertNull( get_object_vars( $carried )['source_code'] );
-				}
-			} else {
-				self::assertSame( RuntimeException::class, $failure::class );
-				self::assertSame( 404, $failure->getCode() );
-				self::assertSame( 'GitHub could not find that repository revision.', $failure->getMessage() );
-			}
+			self::assertInstanceOf( ProviderRequestFailed::class, $failure );
+			self::assertSame( 422, $failure->getCode() );
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'ref_not_found', $carried->reason );
+			self::assertSame( 422, $carried->http_status );
+			self::assertSame( 'provider_reference_unavailable', $carried->deployment_outcome_code() );
+			self::assertNull( $carried->retry_after );
+			self::assertNull( $carried->source_code );
 			self::assertStringNotContainsString( 'upstream-canary', $failure->getMessage() );
 		}
 
 		self::assertCount( 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 	}
 
-	private function has_carrier(): bool {
-		return class_exists( ProviderFailure::class ) && class_exists( ProviderRequestFailed::class );
-	}
-
 	private function assert_failure( RuntimeException $exception, bool $readable ): void {
 		self::assertSame( 404, $exception->getCode() );
-		if ( class_exists( ProviderFailure::class ) && class_exists( ProviderRequestFailed::class ) ) {
-			self::assertInstanceOf( ProviderRequestFailed::class, $exception );
-			$failure = ProviderFailure::carried( $exception );
-			self::assertNotNull( $failure );
-			self::assertSame( $readable ? 'ref_not_found' : 'repository_not_found_or_no_access', $failure->reason );
-			self::assertSame( 404, $failure->http_status );
-			self::assertNull( $failure->retry_after );
-			if ( property_exists( ProviderFailure::class, 'source_code' ) ) {
-				self::assertNull( get_object_vars( $failure )['source_code'] );
-			}
-		} else {
-			self::assertSame( RuntimeException::class, $exception::class );
-			self::assertSame( 'GitHub could not find that repository revision, or the selected credential cannot access it.', $exception->getMessage() );
-		}
+		self::assertInstanceOf( ProviderRequestFailed::class, $exception );
+		$failure = ProviderFailure::carried( $exception );
+		self::assertNotNull( $failure );
+		self::assertSame( $readable ? 'ref_not_found' : 'repository_not_found_or_no_access', $failure->reason );
+		self::assertSame( 404, $failure->http_status );
+		self::assertNull( $failure->retry_after );
+		self::assertNull( $failure->source_code );
 	}
 
 	private function assert_requests( string $ref ): void {
 		$requests = \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests();
-		self::assertCount( $this->has_carrier() ? 3 : 2, $requests );
+		self::assertCount( 3, $requests );
 		self::assertSame( 'https://api.github.com/repos/owner/example/commits/' . rawurlencode( $ref ), $requests[1]['url'] );
 		self::assertSame( 'application/vnd.github.sha', $requests[1]['arguments']['headers']['Accept'] );
-		if ( $this->has_carrier() ) {
-			self::assertSame( 'https://api.github.com/repos/owner/example/branches?per_page=1', $requests[2]['url'] );
-			self::assertSame(
-				array(
-					'timeout'             => 15,
-					'redirection'         => 0,
-					'limit_response_size' => 65536,
-					'reject_unsafe_urls'  => true,
-					'headers'             => array(
-						'Accept'               => 'application/vnd.github+json',
-						'X-GitHub-Api-Version' => RepositoryBrowser::API_VERSION,
-						'User-Agent'           => 'RAN-Booster',
-						'Authorization'        => 'Bearer fixture-material',
-					),
+		self::assertSame( 'https://api.github.com/repos/owner/example/branches?per_page=1', $requests[2]['url'] );
+		self::assertSame(
+			array(
+				'timeout'             => 15,
+				'redirection'         => 0,
+				'limit_response_size' => 65536,
+				'reject_unsafe_urls'  => true,
+				'headers'             => array(
+					'Accept'               => 'application/vnd.github+json',
+					'X-GitHub-Api-Version' => RepositoryBrowser::API_VERSION,
+					'User-Agent'           => 'RAN-Booster',
+					'Authorization'        => 'Bearer fixture-material',
 				),
-				$requests[2]['arguments']
-			);
-		}
+			),
+			$requests[2]['arguments']
+		);
 	}
 
 	/**

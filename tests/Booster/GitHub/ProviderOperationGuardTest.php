@@ -335,7 +335,6 @@ final class ProviderOperationGuardTest extends TestCase {
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue( array( $this->repository_response(), $response, $this->repository_response(), $response ) );
 		$provider = $this->provider( static fn (): bool => true );
 		self::assertSame( 2, $provider->get_metadata()->archive_api_version );
-		self::assertSame( '2', GitHubProvider::compatibility_contract()['compatibility_revision'] );
 		$archive = $provider->prepare_archive( new ArchiveRequest( new RepositoryReference( 'owner/example', '42', false, null ), $sha, selected_commit: $sha ) );
 		try {
 			self::assertSame( $sha, $archive->get_resolved_ref() );

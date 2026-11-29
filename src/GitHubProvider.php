@@ -26,6 +26,7 @@ use RAN\RepositoryProvider\ProviderCredentialPolicySupplier;
 use RAN\RepositoryProvider\ProviderCredentialStore;
 use RAN\RepositoryProvider\ProviderDiagnosticResult;
 use RAN\RepositoryProvider\ProviderDiagnostics;
+use RAN\RepositoryProvider\ProviderFailure;
 use RAN\RepositoryProvider\ProviderMetadata;
 use RAN\RepositoryProvider\ProviderWebhookPolicy;
 use RAN\RepositoryProvider\PublicRepositoryBrowseMetadata;
@@ -55,9 +56,7 @@ use RAN\RepositoryProvider\RepositoryReleaseWorkflowPreview;
 use RAN\RepositoryProvider\RepositoryReleaseWorkflowResult;
 use RAN\RepositoryProvider\RepositoryReleaseWorkflowStatus;
 use RAN\RepositoryProvider\RepositoryReleaseWorkflowTarget;
-use RAN\RepositoryProvider\RepositoryWebhookFitness;
-use RAN\RepositoryProvider\RepositoryWebhookFitnessResult;
-use RAN\RepositoryProvider\RepositoryWebhookManagement;
+use RAN\RepositoryProvider\RepositoryWebhookLifecycle;
 use RAN\RepositoryProvider\RepositoryWebhookOperationResult;
 use RAN\RepositoryProvider\RepositoryWebhookSettingsLink;
 use RAN\RepositoryProvider\StaleDeployment;
@@ -73,42 +72,7 @@ use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\WorkflowA
 use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\WorkflowAssistanceState;
 use RuntimeException;
 
-final class GitHubProvider implements RepositoryProvider, RepositoryPathInspector, CredentialValidator, CredentialedPublicRepositoryBrowser, WebhookNormalizerContract, ProviderCredentialPolicySupplier, RepositoryWebhookSettingsLink, RepositoryWebhookFitness, RepositoryWebhookManagement, RepositoryReleaseMetadata, RepositoryReleaseCandidateListing, RepositoryReleaseInspector, RepositoryReleaseAcquirer, RepositoryReleaseNativeTargets, RepositoryReleaseWorkflowManagementV4 {
-	public const OPERATION = 'repository-webhook-management';
-	public const VERSION   = 3;
-
-	/**
-	 * Passive package semantics; Core binds its supplying plugin basename.
-	 *
-	 * @return array{implementation_id:string,compatibility_revision:string,provider_api_version:int,api_credential_formats:list<string>,webhook_signing_format:string,facets:list<class-string>}
-	 */
-	public static function compatibility_contract(): array {
-		return array(
-			'implementation_id'      => 'ran/booster-github-provider',
-			'compatibility_revision' => '2',
-			'provider_api_version'   => 15,
-			'api_credential_formats' => array( 'github-classic-pat-v1', 'github-fine-grained-pat-v1' ),
-			'webhook_signing_format' => 'github-hmac-sha256-v1',
-			'facets'                 => array(
-				ProviderCredentialPolicySupplier::class,
-				CredentialValidator::class,
-				\RAN\RepositoryProvider\RepositoryBrowser::class,
-				CredentialedPublicRepositoryBrowser::class,
-				WebhookNormalizerContract::class,
-				RepositoryWebhookFitness::class,
-				RepositoryWebhookManagement::class,
-				RepositoryWebhookSettingsLink::class,
-				RepositoryPathInspector::class,
-				RepositoryReleaseCandidateListing::class,
-				RepositoryReleaseInspector::class,
-				RepositoryReleaseAcquirer::class,
-				RepositoryReleaseMetadata::class,
-				RepositoryReleaseNativeTargets::class,
-				RepositoryReleaseWorkflowManagementV4::class,
-			),
-		);
-	}
-
+final class GitHubProvider implements RepositoryProvider, RepositoryPathInspector, CredentialValidator, CredentialedPublicRepositoryBrowser, WebhookNormalizerContract, ProviderCredentialPolicySupplier, RepositoryWebhookSettingsLink, RepositoryWebhookLifecycle, RepositoryReleaseMetadata, RepositoryReleaseCandidateListing, RepositoryReleaseInspector, RepositoryReleaseAcquirer, RepositoryReleaseNativeTargets, RepositoryReleaseWorkflowManagementV4 {
 	private ProviderMetadata $metadata;
 	private ProviderCredentialStore $credentials;
 	private RepositoryBrowser $browser;
@@ -574,23 +538,28 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 					throw new InvalidArgumentException( 'The repository release candidate is invalid.' );
 				}
 			}
-			$candidates[] = new RepositoryReleaseCandidate(
+			[ $artifact_identity, $artifact_sha256 ] = $this->artifact_evidence( $release );
+			$candidates[]                            = new RepositoryReleaseCandidate(
 				$release['release_identity'],
 				$release['tag'],
 				$release['version'],
 				$release['prerelease'],
 				$release['published_at'],
 				$release['expected_asset_names'],
-				...CoreContractBridge::artifact_arguments( RepositoryReleaseCandidate::class, $release )
+				$artifact_identity,
+				$artifact_sha256
 			);
 		}
 
-		return CoreContractBridge::release_candidate_list(
-			$candidates,
-			array_key_exists( 'search_exhausted', $result['value'] ) && array_key_exists( 'diagnostics', $result['value'] ),
-			$result['value']['search_exhausted'] ?? null,
-			$result['value']['diagnostics'] ?? null
-		);
+		if ( array_key_exists( 'search_exhausted', $result['value'] ) && array_key_exists( 'diagnostics', $result['value'] ) ) {
+			return new RepositoryReleaseCandidateList(
+				$candidates,
+				$result['value']['search_exhausted'],
+				$result['value']['diagnostics']
+			);
+		}
+
+		return new RepositoryReleaseCandidateList( $candidates );
 	}
 
 	public function inspect_release(
@@ -630,7 +599,12 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		}
 		[ $result, $rejection ] = $this->without_rejection( $result );
 		if ( $this->failure( $result, 'inspect', 'rate_limited' ) ) {
-			throw CoreContractBridge::release_read_unavailable( 'GitHub release inspection is rate limited.', 502, 'rate_limited', $result['retry_after'], 'release_updater.rate_limited' );
+			throw new RepositoryReleaseReadUnavailable(
+				'GitHub release inspection is rate limited.',
+				502,
+				null,
+				new ProviderFailure( 'rate_limited', retry_after: $result['retry_after'], source_code: 'release_updater.rate_limited' )
+			);
 		}
 		if ( $this->read_unavailable( $result, 'inspect' ) ) {
 			throw new RepositoryReleaseReadUnavailable( 'GitHub release inspection access is unavailable.', 502 );
@@ -664,6 +638,7 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				|| ( null !== $maximum_artifact_bytes && ( $facts['maximum_artifact_bytes'] ?? null ) !== $maximum_artifact_bytes ) ) {
 				throw new RuntimeException();
 			}
+			[ $artifact_identity, $artifact_sha256 ] = $this->artifact_evidence( $facts );
 			return new RepositoryReleaseInspection(
 				$facts['release_identity'],
 				$facts['tag'],
@@ -672,7 +647,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				$facts['package_root'],
 				$facts['main_file'],
 				$facts['fingerprint'],
-				...CoreContractBridge::artifact_arguments( RepositoryReleaseInspection::class, $facts )
+				$artifact_identity,
+				$artifact_sha256
 			);
 		} catch ( \Throwable ) {
 			throw new RuntimeException( 'GitHub returned invalid release inspection evidence.', 502 );
@@ -773,63 +749,49 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		}
 	}
 
-	public function assess_setup( string $repository_id, string $repository, ?string $credential_profile_id ): RepositoryWebhookFitnessResult {
-		return $this->webhook_client->assess_setup( $repository_id, $repository, $this->credential( $credential_profile_id ) );
-	}
-
-	public function assess_check( string $repository_id, string $repository, ?string $credential_profile_id, string $hook_id ): RepositoryWebhookFitnessResult {
-		$this->assert_hook_id( $hook_id );
-
-		return $this->webhook_client->assess_check( $repository_id, $repository, $this->credential( $credential_profile_id ) );
-	}
-
-	public function assess_reconfigure( string $repository_id, string $repository, ?string $credential_profile_id, string $hook_id ): RepositoryWebhookFitnessResult {
-		$this->assert_hook_id( $hook_id );
-
-		return $this->webhook_client->assess_reconfigure( $repository_id, $repository, $this->credential( $credential_profile_id ) );
-	}
-
-	public function assess_remove( string $repository_id, string $repository, ?string $credential_profile_id, string $hook_id ): RepositoryWebhookFitnessResult {
-		$this->assert_hook_id( $hook_id );
-
-		return $this->webhook_client->assess_remove( $repository_id, $repository, $this->credential( $credential_profile_id ) );
-	}
-
-	public function assess_test( string $repository_id, string $repository, ?string $credential_profile_id, string $hook_id ): RepositoryWebhookFitnessResult {
-		$this->assert_hook_id( $hook_id );
-
-		return $this->webhook_client->assess_test( $repository_id, $repository, $this->credential( $credential_profile_id ) );
-	}
-
-	public function setup( string $repository_id, string $repository, string $callback_url, ?string $credential_profile_id, #[\SensitiveParameter] string $signing_secret ): RepositoryWebhookOperationResult {
+	public function upsert(
+		string $repository_id,
+		string $repository,
+		string $callback_url,
+		?string $credential_profile_id,
+		#[\SensitiveParameter] string $signing_secret
+	): RepositoryWebhookOperationResult {
 		$this->assert_repository_id( $repository_id );
 
-		return $this->webhook_client->setup( $repository, $callback_url, $this->credential( $credential_profile_id ), $signing_secret );
+		return $this->webhook_client->upsert( $repository_id, $repository, $callback_url, $this->credential( $credential_profile_id ), $signing_secret );
 	}
 
-	public function check( string $repository_id, string $repository, string $hook_id, string $callback_url, ?string $credential_profile_id ): RepositoryWebhookOperationResult {
+	public function check(
+		string $repository_id,
+		string $repository,
+		string $callback_url,
+		?string $credential_profile_id
+	): RepositoryWebhookOperationResult {
 		$this->assert_repository_id( $repository_id );
 
-		return $this->webhook_client->check( $repository, $hook_id, $callback_url, $this->credential( $credential_profile_id ) );
+		return $this->webhook_client->check( $repository_id, $repository, $callback_url, $this->credential( $credential_profile_id ) );
 	}
 
-	public function reconfigure( string $repository_id, string $repository, string $hook_id, string $callback_url, ?string $credential_profile_id, #[\SensitiveParameter] string $signing_secret ): RepositoryWebhookOperationResult {
+	public function ping(
+		string $repository_id,
+		string $repository,
+		string $callback_url,
+		?string $credential_profile_id
+	): RepositoryWebhookOperationResult {
 		$this->assert_repository_id( $repository_id );
 
-		return $this->webhook_client->reconfigure( $repository, $hook_id, $callback_url, $this->credential( $credential_profile_id ), $signing_secret );
+		return $this->webhook_client->ping( $repository_id, $repository, $callback_url, $this->credential( $credential_profile_id ) );
 	}
 
-	public function remove( string $repository_id, string $repository, string $hook_id, string $callback_url, ?string $credential_profile_id ): RepositoryWebhookOperationResult {
+	public function delete(
+		string $repository_id,
+		string $repository,
+		string $callback_url,
+		?string $credential_profile_id
+	): RepositoryWebhookOperationResult {
 		$this->assert_repository_id( $repository_id );
 
-		return $this->webhook_client->remove( $repository, $hook_id, $callback_url, $this->credential( $credential_profile_id ) );
-	}
-
-	public function test( string $repository_id, string $repository, string $hook_id, string $callback_url, ?string $credential_profile_id ): RepositoryWebhookOperationResult {
-		$this->assert_repository_id( $repository_id );
-		$this->assert_hook_id( $hook_id );
-
-		return $this->webhook_client->test( $repository, $hook_id, $callback_url, $this->credential( $credential_profile_id ) );
+		return $this->webhook_client->delete( $repository_id, $repository, $callback_url, $this->credential( $credential_profile_id ) );
 	}
 
 	private function credential( ?string $credential_profile_id ): string {
@@ -855,10 +817,19 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		}
 	}
 
-	private function assert_hook_id( string $hook_id ): void {
-		if ( 1 !== preg_match( '/\A[1-9][0-9]{0,18}\z/D', $hook_id ) ) {
-			throw new RuntimeException( 'The GitHub hook identity is invalid.', 400 );
+	/**
+	 * @param array<array-key, mixed> $facts
+	 * @return array{0: string, 1: string}
+	 */
+	private function artifact_evidence( array $facts ): array {
+		$identity = $facts['artifact_identity'] ?? '';
+		$sha256   = $facts['artifact_sha256'] ?? '';
+		if ( ! is_string( $identity ) || ! is_string( $sha256 )
+			|| ( '' !== $sha256 && 1 !== preg_match( '/\A[a-f0-9]{64}\z/D', $sha256 ) ) ) {
+			throw new RuntimeException( 'GitHub returned invalid release artifact evidence.', 502 );
 		}
+
+		return array( $identity, $sha256 );
 	}
 
 	private function is_valid_repository_locator( string $locator ): bool {
@@ -1004,7 +975,7 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			'tag_not_version' => 'release_version_invalid',
 			'no_package_zip' => 'package_asset_missing',
 			'multiple_package_zips' => 'package_asset_ambiguous',
-			'digest_missing' => property_exists( RepositoryReleaseInspectionRejected::class, 'detail' ) ? 'digest_missing' : null,
+			'digest_missing' => 'digest_missing',
 			'asset_too_large', 'archive_size_limit' => 'package_archive_too_large',
 			'download_size_mismatch' => 'package_archive_size_invalid',
 			'archive_unreadable' => 'package_archive_unreadable',
@@ -1037,7 +1008,12 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 	 * @param 'listing'|'inspection'|'acquisition' $operation
 	 */
 	private function filesystem_unsupported( string $operation ): never {
-		throw CoreContractBridge::filesystem_unsupported( 'GitHub release ' . $operation . ' requires a direct filesystem.' );
+		throw new RepositoryReleaseReadUnavailable(
+			'GitHub release ' . $operation . ' requires a direct filesystem.',
+			501,
+			null,
+			new ProviderFailure( 'site_filesystem_unsupported' )
+		);
 	}
 
 	private function ensure_direct_filesystem(): bool {
@@ -1113,7 +1089,12 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		if ( $this->read_unavailable( $result, 'list' ) ) {
 			if ( 'rate_limited' === $code ) {
 				$retry_after = is_int( $result['retry_after'] ?? null ) ? $result['retry_after'] : null;
-				throw CoreContractBridge::release_read_unavailable( $message, 502, 'rate_limited', $retry_after, 'release_updater.' . $code );
+				throw new RepositoryReleaseReadUnavailable(
+					$message,
+					502,
+					null,
+					new ProviderFailure( 'rate_limited', retry_after: $retry_after, source_code: 'release_updater.' . $code )
+				);
 			}
 			throw new RepositoryReleaseReadUnavailable( $message, 502 );
 		}
