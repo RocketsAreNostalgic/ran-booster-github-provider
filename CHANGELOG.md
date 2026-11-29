@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.0-beta.31](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/compare/v1.0.0-beta.30...v1.0.0-beta.31) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **github:** stateless webhook lifecycle and drop host shims ([#161](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/161))
+
+### Features
+
+* **github:** stateless webhook lifecycle and drop host shims ([#161](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/161)) ([f8e7f53](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/commit/f8e7f5301e93a019f2c25b0433ce677bac71ca17))
+
 ## [1.0.0-beta.30](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/compare/v1.0.0-beta.29...v1.0.0-beta.30) (2026-11-27)
 
 
