@@ -1,6 +1,6 @@
 # RAN Booster GitHub Provider
 
-> Requires Provider API 15 / Add-on API 17 (`RepositoryWebhookLifecycle` v4, workflow V4). CI pins published Core `v1.0.0-beta.51` (`3dd24af3147c26a13ccf179e2aa1470cef81e7d9`).
+> Requires Provider API 15 / Add-on API 17 (`RepositoryWebhookLifecycle` v4, workflow V4). CI pins published Core `v1.0.0-beta.51` (`3dd24af3147c26a13ccf179e2aa1470cef81e7d9`) for the v4 contract definitions; runtime webhook management requires a Core release with the v4 caller (`RocketsAreNostalgic/ran-booster#1254`, `1.0.0-beta.52`).
 > Workflow V4 accepts optional progress-only handles. Core stores assessment and failure history; this package retains setup claims, previews and pull-request records.
 
 `ran/booster-github-provider` is the first-party GitHub implementation for
@@ -58,7 +58,7 @@ may still use an older runtime under these requirements. The package lock's
 protocol-11 qualification does not mean the certified host or Example consumer
 resolves that runtime; each retains its own locked dependency composition.
 
-**Use the Provider version bundled with your chosen Booster release.** This revision is qualified against published Core `v1.0.0-beta.51` pinned in CI, as identified in [the contribution guide](CONTRIBUTING.md). Earlier API 14 or webhook v3 hosts are not supported. Package analysis and unit tests do not substitute for installed-site or UI acceptance.
+**Use the Provider version bundled with your chosen Booster release.** CI qualifies the v4 contract definitions against published Core `v1.0.0-beta.51`, as identified in [the contribution guide](CONTRIBUTING.md). Runtime webhook management requires a Core release with the v4 caller (`RocketsAreNostalgic/ran-booster#1254`, `1.0.0-beta.52`), and Core must not bump its pin to `1.0.0-beta.31` before that switch-over lands. Earlier API 14 or webhook v3 hosts are not supported. Package analysis and unit tests do not substitute for installed-site or UI acceptance.
 
 This is prerelease software. Pin an immutable release and retain the consuming
 application's lockfile. Public contracts and prerelease persistence formats can

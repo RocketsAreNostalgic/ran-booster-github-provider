@@ -32,23 +32,37 @@ final class RepositoryWebhookClientTest extends TestCase {
 	/** @param 'upsert'|'check'|'ping'|'delete' $action */
 	#[DataProvider( 'all_actions' )]
 	public function test_repository_identity_mismatch_stops_every_action_before_hooks_or_secrets( string $action ): void {
-		foreach ( array( array( 'id' => 999 ), array( 'full_name' => self::REPO ), array() ) as $body ) {
-			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
-				array( $this->response( 200, $body, array( 'x-oauth-scopes' => 'admin:repo_hook' ) ) )
-			);
+		$cases = array(
+			'repository_identity_mismatch' => array( array( 'id' => 999 ) ),
+			'response_invalid'             => array( array( 'full_name' => self::REPO ), array(), '<html>portal</html>' ),
+		);
+		foreach ( $cases as $expected_code => $bodies ) {
+			foreach ( $bodies as $body ) {
+				\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+					array(
+						is_string( $body )
+							? array(
+								'response' => array( 'code' => 200 ),
+								'headers'  => array( 'x-oauth-scopes' => 'admin:repo_hook' ),
+								'body'     => $body,
+							)
+							: $this->response( 200, $body, array( 'x-oauth-scopes' => 'admin:repo_hook' ) ),
+					)
+				);
 
-			$result   = $this->invoke( $action );
-			$requests = \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests();
+				$result   = $this->invoke( $action );
+				$requests = \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests();
 
-			self::assertSame( 'failed', $result->state(), $action );
-			self::assertSame( 'repository_identity_mismatch', $result->code(), $action );
-			self::assertNull( $result->hook_id(), $action );
-			self::assertSame( 'unknown', $result->to_array()['delivery'], $action );
-			self::assertCount( 1, $requests, $action . ' must not list or mutate hooks on identity mismatch.' );
-			self::assertSame( 'https://api.github.com/repos/owner/example', $requests[0]['url'] );
-			self::assertSame( 65536, $requests[0]['arguments']['limit_response_size'] );
-			self::assertSame( 0, $requests[0]['arguments']['redirection'] );
-			$this->assert_no_secrets( $result );
+				self::assertSame( 'failed', $result->state(), $action );
+				self::assertSame( $expected_code, $result->code(), $action );
+				self::assertNull( $result->hook_id(), $action );
+				self::assertSame( 'unknown', $result->to_array()['delivery'], $action );
+				self::assertCount( 1, $requests, $action . ' must not list or mutate hooks on preflight refusal.' );
+				self::assertSame( 'https://api.github.com/repos/owner/example', $requests[0]['url'] );
+				self::assertSame( 65536, $requests[0]['arguments']['limit_response_size'] );
+				self::assertSame( 0, $requests[0]['arguments']['redirection'] );
+				$this->assert_no_secrets( $result );
+			}
 		}
 	}
 

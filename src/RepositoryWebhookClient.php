@@ -204,7 +204,10 @@ final class RepositoryWebhookClient {
 		}
 
 		$data = json_decode( $response['body'], true, 32, JSON_BIGINT_AS_STRING );
-		if ( ! is_array( $data ) || ! isset( $data['id'] ) || ! hash_equals( $repository_id, trim( (string) $data['id'] ) ) ) {
+		if ( ! is_array( $data ) || ! isset( $data['id'] ) || ! is_scalar( $data['id'] ) ) {
+			return $this->result( 'failed', 'response_invalid', null, $this->unknown_configuration(), 'unknown', 'GitHub returned an invalid repository response. Nothing was changed.' );
+		}
+		if ( ! hash_equals( $repository_id, trim( (string) $data['id'] ) ) ) {
 			return $this->result( 'failed', 'repository_identity_mismatch', null, $this->unknown_configuration(), 'unknown', 'This credential is for a different repository. Nothing was changed.' );
 		}
 
