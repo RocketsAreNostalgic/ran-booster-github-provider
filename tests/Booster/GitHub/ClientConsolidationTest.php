@@ -10,13 +10,8 @@ use RAN\BoosterGitHubProvider\V1\CredentialPolicy;
 use RAN\BoosterGitHubProvider\V1\GitHubHttpClient;
 use RAN\BoosterGitHubProvider\V1\GitHubProvider;
 use RAN\BoosterGitHubProvider\V1\GitHubRepositoryIdentity;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\GitHubRepositoryClient;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\RepositorySnapshot;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\StarterOrigin;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\TemplatePack;
 use RAN\BoosterGitHubProvider\V1\RepositoryBrowser;
 use RAN\BoosterGitHubProvider\V1\RepositoryWebhookClient;
-use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\ReleaseDeployments\WorkflowAssistance\Support\TemplatePackApi3Fixture;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\EmptyAuthenticatedWebhookDeliveryEvidenceReader;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\RepositoryResolverSecretsStub;
 use RAN\BoosterGitHubProvider\V1\WebhookPolicy;
@@ -85,7 +80,7 @@ final class ClientConsolidationTest extends TestCase {
 
 		$headers = GitHubHttpClient::build_headers(
 			'application/octet-stream',
-			GitHubHttpClient::WORKFLOW_API_VERSION,
+			GitHubHttpClient::API_VERSION,
 			'RAN-Booster-Release-Deployments',
 			$canary
 		);
@@ -224,12 +219,10 @@ final class ClientConsolidationTest extends TestCase {
 		$credential_policy = new CredentialPolicy();
 		$webhook_policy    = new WebhookPolicy();
 		$webhook_client    = new RepositoryWebhookClient();
-		$workflow_client   = new GitHubRepositoryClient();
 
 		foreach ( $invalid_repos as $invalid ) {
 			self::assertFalse( GitHubRepositoryIdentity::is_valid_repository( $invalid ), $invalid );
 			self::assertNull( GitHubRepositoryIdentity::encode_repository( $invalid ), $invalid );
-			self::assertSame( 'invalid_request', $workflow_client->repository( $invalid )['code'], $invalid );
 
 			$webhook_rejected = false;
 			try {
@@ -254,14 +247,6 @@ final class ClientConsolidationTest extends TestCase {
 				$client_rejected = true;
 			}
 			self::assertTrue( $client_rejected, 'RepositoryWebhookClient must reject: ' . $invalid );
-
-			$snapshot_rejected = false;
-			try {
-				new RepositorySnapshot( '101', $invalid, 'main', str_repeat( 'a', 40 ), array(), array() );
-			} catch ( \InvalidArgumentException ) {
-				$snapshot_rejected = true;
-			}
-			self::assertTrue( $snapshot_rejected, 'RepositorySnapshot must reject: ' . $invalid );
 		}
 
 		$owner_rejected = false;
@@ -300,104 +285,5 @@ final class ClientConsolidationTest extends TestCase {
 		}
 
 		self::assertSame( array(), $found );
-	}
-
-	public function test_consolidated_json_duplicate_key_and_template_pack_identity_validators(): void {
-		self::assertTrue( StarterOrigin::has_unique_object_keys( '{"a":1,"b":{"c":"x:y"}}' ) );
-		self::assertFalse( StarterOrigin::has_unique_object_keys( '{"a":1,"a":2}' ) );
-		self::assertFalse( StarterOrigin::has_unique_object_keys( '{"a":1,"\u0061":2}' ) );
-		self::assertTrue( StarterOrigin::has_unique_object_keys( '{"0":1,"00":2,"1":3}' ) );
-		self::assertFalse( StarterOrigin::has_unique_object_keys( '{"0":1,"\u0030":2}' ) );
-
-		$padded_16k           = str_repeat( 'x', 16384 );
-		$padded_duplicate     = '{"pad":"' . $padded_16k . '","k":1,"k":2}';
-		$padded_unique_60k    = '{"pad":"' . str_repeat( 'y', 61440 ) . '","k":1,"m":2}';
-		$escaped_quotes_large = '{"esc":"' . str_repeat( '\\"', 16384 ) . '","k":1}';
-		$escaped_quotes_dup   = '{"esc":"' . str_repeat( '\\"', 16384 ) . '","k":1,"k":2}';
-		self::assertFalse( StarterOrigin::has_unique_object_keys( $padded_duplicate ) );
-		self::assertNull( StarterOrigin::json( $padded_duplicate, 65536 ) );
-		self::assertTrue( StarterOrigin::has_unique_object_keys( $padded_unique_60k ) );
-		self::assertSame( 1, StarterOrigin::json( $padded_unique_60k, 65536 )['k'] ?? null );
-		self::assertTrue( StarterOrigin::has_unique_object_keys( $escaped_quotes_large ) );
-		self::assertSame( 1, StarterOrigin::json( $escaped_quotes_large, 65536 )['k'] ?? null );
-		self::assertFalse( StarterOrigin::has_unique_object_keys( $escaped_quotes_dup ) );
-		self::assertNull( StarterOrigin::json( $escaped_quotes_dup, 65536 ) );
-
-		foreach (
-			array(
-				'{"\uZZZZ":1}',
-				'{"a":1',
-				'{"a":1}{"a":1}',
-				'{"]:1,"a":1,"a":2}',
-				'{\"]:1,"a":1,"a":2}',
-				'not-json',
-				"{\"a\":1}\0",
-			) as $malformed
-		) {
-			self::assertFalse( StarterOrigin::has_unique_object_keys( $malformed ), $malformed );
-		}
-
-		// End-to-end TemplatePack::decode_manifest() regression: a >= 16 KB string value before a shadowed duplicate key must fail closed.
-		$incompressible_16k = '';
-		for ( $block = 0; $block < 256; ++$block ) {
-			$incompressible_16k .= hash( 'sha256', 'manifest-pad-' . $block );
-		}
-		self::assertSame( 16384, strlen( $incompressible_16k ) );
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- Exact manifest fixture encoding.
-		$valid_manifest_json = (string) json_encode( TemplatePackApi3Fixture::manifest(), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR );
-		$shadowed_manifest   = str_replace(
-			'"pack_version":"1.2.3"',
-			'"pack_version":"' . $incompressible_16k . '","pack_version":"1.2.3"',
-			$valid_manifest_json
-		);
-		self::assertNotSame( $valid_manifest_json, $shadowed_manifest );
-
-		$valid_archive = TemplatePackApi3Fixture::archive(
-			null,
-			array( TemplatePack::MANIFEST_PATH => $valid_manifest_json )
-		);
-		self::assertSame( 'ok', TemplatePack::from_archive( $valid_archive, TemplatePackApi3Fixture::identity( $valid_archive ) )['code'] );
-
-		$shadowed_archive = TemplatePackApi3Fixture::archive(
-			null,
-			array( TemplatePack::MANIFEST_PATH => $shadowed_manifest )
-		);
-		self::assertSame( 'template_pack_invalid', TemplatePack::from_archive( $shadowed_archive, TemplatePackApi3Fixture::identity( $shadowed_archive ) )['code'] );
-
-		$archive  = 'archive-fixture-bytes';
-		$sha256   = hash( 'sha256', $archive );
-		$commit   = str_repeat( 'a', 40 );
-		$identity = array(
-			'repository_name'    => 'RocketsAreNostalgic/ran-booster-release-bootstrap-templates',
-			'repository_id'      => '1322743261',
-			'release_id'         => 10,
-			'release_tag'        => 'v1.2.3',
-			'release_commit'     => $commit,
-			'release_target'     => $commit,
-			'tag_target'         => $commit,
-			'release_draft'      => false,
-			'release_prerelease' => false,
-			'release_immutable'  => true,
-			'asset_count'        => 1,
-			'asset_id'           => 20,
-			'asset_name'         => 'ran-booster-release-bootstrap-templates.zip',
-			'asset_state'        => 'uploaded',
-			'asset_content_type' => 'application/zip',
-			'asset_size'         => strlen( $archive ),
-			'asset_digest'       => 'sha256:' . $sha256,
-			'asset_sha256'       => $sha256,
-		);
-
-		self::assertCount( 18, TemplatePack::IDENTITY_KEYS );
-		self::assertTrue( TemplatePack::is_valid_identity( $identity ) );
-		self::assertTrue( TemplatePack::is_valid_identity( $identity, $archive ) );
-		self::assertFalse( TemplatePack::is_valid_identity( $identity, 'different-archive-bytes' ) );
-
-		$prerelease                = $identity;
-		$prerelease['release_tag'] = 'v1.2.3-beta.1';
-		self::assertFalse( TemplatePack::is_valid_identity( $prerelease ) );
-
-		$reordered = array_reverse( $identity, true );
-		self::assertFalse( TemplatePack::is_valid_identity( $reordered ) );
 	}
 }

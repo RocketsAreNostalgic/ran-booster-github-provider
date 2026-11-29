@@ -77,7 +77,8 @@ final class GitHubDocumentationTest extends TestCase {
 		self::assertStringContainsString( 'https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases', $html );
 		self::assertStringContainsString( 'GitHub does not automatically redeliver failed deliveries', $html );
 		self::assertStringContainsString( 'verified Remove action', $html );
-		self::assertStringContainsString( 'does not enable that repository setting through its setup pull request', $html );
+		self::assertStringContainsString( 'Enable and manage that setting directly in the GitHub repository.', $html );
+		self::assertStringNotContainsString( 'setup pull request', $html );
 		self::assertStringNotContainsString( 'Bitbucket', $html );
 	}
 

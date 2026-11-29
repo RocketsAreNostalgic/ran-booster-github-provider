@@ -12,7 +12,6 @@ use RAN\RepositoryProvider\Admin\ProviderAdminMetadata;
 use RAN\RepositoryProvider\Admin\ProviderNavigationPlacement;
 use RAN\RepositoryProvider\Admin\ProviderSetupMetadata;
 use RAN\RepositoryProvider\Admin\WebhookScopeMetadata;
-use RAN\Activity\ActivityProgress;
 use RAN\RepositoryProvider\ArchiveRequest;
 use RAN\RepositoryProvider\AuthenticatedPreparedArchive;
 use RAN\RepositoryProvider\AuthenticatedWebhookDeliveryEvidenceReader;
@@ -50,12 +49,6 @@ use RAN\RepositoryProvider\RepositoryReleaseMetadata;
 use RAN\RepositoryProvider\RepositoryReleaseNativeTarget;
 use RAN\RepositoryProvider\RepositoryReleaseNativeTargets;
 use RAN\RepositoryProvider\RepositoryReleaseReadUnavailable;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowManagementV4;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowPreflight;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowPreview;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowResult;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowStatus;
-use RAN\RepositoryProvider\RepositoryReleaseWorkflowTarget;
 use RAN\RepositoryProvider\RepositoryWebhookLifecycle;
 use RAN\RepositoryProvider\RepositoryWebhookOperationResult;
 use RAN\RepositoryProvider\RepositoryWebhookSettingsLink;
@@ -63,16 +56,9 @@ use RAN\RepositoryProvider\StaleDeployment;
 use RAN\RepositoryProvider\WebhookEnvelope;
 use RAN\RepositoryProvider\WebhookNormalizer as WebhookNormalizerContract;
 use RAN\RepositoryProvider\WebhookRequest;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\GitHubRepositoryClient;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\GitHubRepositoryReleaseWorkflow;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\SetupRecordStore;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\SourceReadyAssessor;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\TemplatePackRepositoryClient;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\WorkflowApplicationCoordinator;
-use RAN\BoosterGitHubProvider\V1\ReleaseDeployments\WorkflowAssistance\WorkflowAssistanceState;
 use RuntimeException;
 
-final class GitHubProvider implements RepositoryProvider, RepositoryPathInspector, CredentialValidator, CredentialedPublicRepositoryBrowser, WebhookNormalizerContract, ProviderCredentialPolicySupplier, RepositoryWebhookSettingsLink, RepositoryWebhookLifecycle, RepositoryReleaseMetadata, RepositoryReleaseCandidateListing, RepositoryReleaseInspector, RepositoryReleaseAcquirer, RepositoryReleaseNativeTargets, RepositoryReleaseWorkflowManagementV4 {
+final class GitHubProvider implements RepositoryProvider, RepositoryPathInspector, CredentialValidator, CredentialedPublicRepositoryBrowser, WebhookNormalizerContract, ProviderCredentialPolicySupplier, RepositoryWebhookSettingsLink, RepositoryWebhookLifecycle, RepositoryReleaseMetadata, RepositoryReleaseCandidateListing, RepositoryReleaseInspector, RepositoryReleaseAcquirer, RepositoryReleaseNativeTargets {
 	private ProviderMetadata $metadata;
 	private ProviderCredentialStore $credentials;
 	private RepositoryBrowser $browser;
@@ -80,7 +66,6 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 	private WebhookNormalizer $webhooks;
 	private Diagnostics $diagnostics;
 	private CredentialPolicy $credential_policy;
-	private GitHubRepositoryReleaseWorkflow $release_workflow;
 	private object $registrar;
 
 	/**
@@ -99,10 +84,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		?callable $maximum_artifact_bytes = null,
 		?callable $operation_guard = null,
 		?callable $native_mutation_begin = null,
-		?callable $native_mutation_complete = null,
-		string $workflow_namespace = 'bundled'
+		?callable $native_mutation_complete = null
 	): RepositoryProvider {
-		$workflow_state   = new WorkflowAssistanceState( $workflow_namespace );
 		$assert_operation = null === $operation_guard ? null : static function () use ( $operation_guard ): void {
 			try {
 				if ( true === $operation_guard() ) {
@@ -135,8 +118,7 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			new RepositoryWebhookClient( $assert_operation ),
 			$registrar,
 			$maximum_artifact_bytes,
-			$assert_operation,
-			$workflow_state
+			$assert_operation
 		);
 		if ( function_exists( 'add_filter' ) ) {
 			( new GitHubDocumentation( $provider->get_metadata() ) )->register();
@@ -152,8 +134,7 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		RepositoryWebhookClient $webhook_client,
 		object $registrar,
 		?callable $maximum_artifact_bytes = null,
-		private ?Closure $assert_operation = null,
-		?WorkflowAssistanceState $workflow_state = null
+		private ?Closure $assert_operation = null
 	) {
 		$this->registrar              = $registrar;
 		$this->maximum_artifact_bytes = null === $maximum_artifact_bytes ? null : Closure::fromCallable( $maximum_artifact_bytes );
@@ -163,18 +144,6 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		$this->webhook_client         = $webhook_client;
 		$this->diagnostics            = new Diagnostics( $browser );
 		$this->credential_policy      = new CredentialPolicy();
-		$workflow_records             = new SetupRecordStore( $workflow_state );
-		$this->release_workflow       = new GitHubRepositoryReleaseWorkflow(
-			$credentials,
-			new WorkflowApplicationCoordinator(
-				new GitHubRepositoryClient( assert_operation: $assert_operation ),
-				new TemplatePackRepositoryClient( assert_operation: $assert_operation ),
-				new SourceReadyAssessor(),
-				$workflow_records
-			),
-			$workflow_records,
-			$assert_operation
-		);
 		$this->metadata               = new ProviderMetadata(
 			ProviderCode::parse( 'gh' ),
 			'GitHub',
@@ -228,7 +197,7 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 					),
 				),
 				new ProviderSetupMetadata(
-					'Public repositories need no token. For private repository browsing and archive reads, prefer a fine-grained personal access token: choose the resource owner, select only the repositories this site needs, and set Repository permissions → Contents to Read-only (Metadata: Read-only is automatic). A fine-grained token is limited to one user or organisation, so select the project repositories once and use its saved Booster profile for the packages that need it. Booster does not change that GitHub repository selection. Webhook management needs more: classic tokens need admin:repo_hook (write:repo_hook cannot remove a webhook, and repo gives far more access than Booster needs); fine-grained tokens need Repository permissions → Webhooks: Read and write, which covers set-up through removal (read-only is not enough). Release-workflow automation writes repository files and needs Contents: Read and write, Workflows: Read and write, and Pull requests: Read and write. Keep those elevated capabilities on a separate saved credential from ordinary read access where possible. A classic personal access token with repo scope is inherently broad and cannot be limited to selected repositories or read-only access. For organisation repositories, the token owner also needs repository access and any required SSO authorisation or organisation approval.',
+					'Public repositories need no token. For private repository browsing and archive reads, prefer a fine-grained personal access token: choose the resource owner, select only the repositories this site needs, and set Repository permissions → Contents to Read-only (Metadata: Read-only is automatic). A fine-grained token is limited to one user or organisation, so select the project repositories once and use its saved Booster profile for the packages that need it. Booster does not change that GitHub repository selection. Webhook management needs more: classic tokens need admin:repo_hook (write:repo_hook cannot remove a webhook, and repo gives far more access than Booster needs); fine-grained tokens need Repository permissions → Webhooks: Read and write, which covers set-up through removal (read-only is not enough). Keep elevated webhook-management capabilities on a separate saved credential from ordinary read access where possible. A classic personal access token with repo scope is inherently broad and cannot be limited to selected repositories or read-only access. For organisation repositories, the token owner also needs repository access and any required SSO authorisation or organisation approval.',
 					array(
 						array(
 							'label' => 'Create and manage GitHub personal access tokens',
@@ -264,26 +233,6 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 
 	public function get_provider_diagnostics(): ProviderDiagnostics {
 		return $this->diagnostics;
-	}
-
-	public function workflow_status( RepositoryReleaseWorkflowTarget $target ): RepositoryReleaseWorkflowStatus {
-		return $this->release_workflow->status( $target );
-	}
-
-	public function workflow_preview( RepositoryReleaseWorkflowTarget $target, string $key ): ?RepositoryReleaseWorkflowPreview {
-		return $this->release_workflow->preview( $target, $key );
-	}
-
-	public function workflow_inspect( RepositoryReleaseWorkflowTarget $target, string $channel, RepositoryReleaseWorkflowPreflight $preflight, ?string $credential_id, ?ActivityProgress $progress = null ): RepositoryReleaseWorkflowResult {
-		return $this->release_workflow->inspect( $target, $channel, $preflight, $credential_id, $progress );
-	}
-
-	public function workflow_setup( RepositoryReleaseWorkflowTarget $target, string $key, string $confirmation, RepositoryReleaseWorkflowPreflight $preflight, ?string $credential_id, ?ActivityProgress $progress = null ): RepositoryReleaseWorkflowResult {
-		return $this->release_workflow->setup( $target, $key, $confirmation, $preflight, $credential_id, $progress );
-	}
-
-	public function workflow_outcome( RepositoryReleaseWorkflowTarget $target, ?string $credential_id, ?ActivityProgress $progress = null ): RepositoryReleaseWorkflowResult {
-		return $this->release_workflow->outcome( $target, $credential_id, $progress );
 	}
 
 	public function get_credential_policy(): ProviderCredentialPolicy {

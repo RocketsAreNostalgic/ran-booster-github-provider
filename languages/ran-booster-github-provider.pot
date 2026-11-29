@@ -7,7 +7,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2026-10-23T11:50:52+00:00\n"
+"POT-Creation-Date: 2026-11-29T14:38:41+00:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "X-Generator: WP-CLI 2.12.0\n"
 "X-Domain: ran-booster-github-provider\n"
@@ -33,7 +33,7 @@ msgid "Keep the release tag and the canonical WordPress Version header aligned. 
 msgstr ""
 
 #: src/GitHubDocumentation.php:57
-msgid "GitHub immutable releases are optional supply-chain hardening. Booster does not enable that repository setting through its setup pull request."
+msgid "GitHub immutable releases are optional supply-chain hardening. Enable and manage that setting directly in the GitHub repository."
 msgstr ""
 
 #: src/GitHubDocumentation.php:59
@@ -49,21 +49,13 @@ msgid "About immutable releases"
 msgstr ""
 
 #: src/GitHubDocumentation.php:60
-msgid "Use the setup pull request deliberately"
-msgstr ""
-
-#: src/GitHubDocumentation.php:61
-msgid "Review the generated setup pull request in the repository. It prepares release workflow files; it does not publish a release, merge changes, enable immutable releases, or replace your repository review policy."
-msgstr ""
-
-#: src/GitHubDocumentation.php:62
 msgid "Check deliveries and remove retired hooks"
 msgstr ""
 
-#: src/GitHubDocumentation.php:63
+#: src/GitHubDocumentation.php:61
 msgid "GitHub does not automatically redeliver failed deliveries. Test a delivery from GitHub, then compare its delivery identifier with the Provider request ID in Booster Activity. A missing Activity entry is inconclusive for probes, ignored events, and zero-target deliveries."
 msgstr ""
 
-#: src/GitHubDocumentation.php:64
+#: src/GitHubDocumentation.php:62
 msgid "For a known GitHub hook, use Booster’s verified Remove action before removing a local signing secret. That action removes the remote hook and releases only a repository secret created specifically for it. Confirm that no branch-managed package still needs the repository hook or an owner-shared secret. If ownership or remaining use is uncertain, leave the setup in place."
 msgstr ""

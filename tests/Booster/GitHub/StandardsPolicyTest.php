@@ -161,7 +161,7 @@ FIXTURE;
 			array( 'tests/Support/NeutralReleaseUpdaterWordPressFunctions.php', 'WordPress.NamingConventions.ValidFunctionName.FunctionNameInvalid', "function ran_booster_github_provider_unrelatedFutureFunction(): void {}\n" ),
 			array( 'tests/Booster/GitHub/PublicReleaseResultMappingTest.php', 'Generic.Files.OneObjectStructurePerFile.MultipleFound', "class ExtraQualityProbe {}\n" ),
 			array( 'tests/Booster/GitHub/ReleaseArtifactClaimLifetimeTest.php', 'Generic.Files.OneObjectStructurePerFile.MultipleFound', "class ExtraQualityProbe {}\n" ),
-			array( 'tests/Booster/GitHub/ReleaseDeployments/WorkflowAssistance/StarterSecurityCheckTest.php', 'WordPress.WP.AlternativeFunctions.json_encode_json_encode', "json_encode( array() );\n" ),
+			array( 'tests/Booster/GitHub/SensitiveParameterGuardTest.php', 'WordPress.WP.AlternativeFunctions.json_encode_json_encode', "json_encode( array() );\n" ),
 		) as list( $path, $diagnostic, $probe ) ) {
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Inspect the actual narrowed fixture bytes without executing them.
 			$source = file_get_contents( dirname( __DIR__, 3 ) . '/' . $path );

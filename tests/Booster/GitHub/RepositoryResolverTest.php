@@ -74,7 +74,7 @@ final class RepositoryResolverTest extends TestCase {
 		self::assertStringContainsString( 'write:repo_hook cannot remove a webhook', $setup->credential_summary );
 		self::assertStringContainsString( 'repo gives far more access than Booster needs', $setup->credential_summary );
 		self::assertStringContainsString( 'Webhooks: Read and write, which covers set-up through removal (read-only is not enough)', $setup->credential_summary );
-		self::assertStringContainsString( 'Workflows: Read and write', $setup->credential_summary );
+		self::assertStringNotContainsString( 'Workflows: Read and write', $setup->credential_summary );
 	}
 
 	public function test_anonymous_lookup_resolves_canonical_public_repository_metadata(): void {
