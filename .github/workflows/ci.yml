@@ -118,7 +118,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: RocketsAreNostalgic/ran-booster-github-example
-          ref: 08ad62099363cbed41a033e078c8cbabc28837d8
+          ref: 13f34462e00110a4c162ad272afff05a7cf5939f
           persist-credentials: false
           path: example
 
@@ -176,18 +176,18 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Check out certified Booster host
-        # Merged Core #835 source revision: Provider API15 / workflow V4.
+        # Published Core v1.0.0-beta.51: Provider API15, RepositoryWebhookLifecycle v4, workflow V4.
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: RocketsAreNostalgic/ran-booster
-          ref: 6c4c3d79abff8e94623be5374d43b0364dc6ebdd
+          ref: 3dd24af3147c26a13ccf179e2aa1470cef81e7d9
           persist-credentials: false
           path: booster
 
       - name: Verify exact source and host revisions
         env:
           RAN_EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          RAN_BOOSTER_HOST_SHA: 6c4c3d79abff8e94623be5374d43b0364dc6ebdd
+          RAN_BOOSTER_HOST_SHA: 3dd24af3147c26a13ccf179e2aa1470cef81e7d9
         run: |
           set -euo pipefail
           test -n "$RAN_EXPECTED_SHA"
@@ -274,42 +274,22 @@ jobs:
         run: bash scripts/ci-quality-phase.sh baseline
 
       - name: Check out certified Booster host
-        # Merged Core #835 source revision; release and installed/UI acceptance are separate.
+        # Published Core v1.0.0-beta.51: Provider API15, RepositoryWebhookLifecycle v4, workflow V4.
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: RocketsAreNostalgic/ran-booster
-          ref: 6c4c3d79abff8e94623be5374d43b0364dc6ebdd
+          ref: 3dd24af3147c26a13ccf179e2aa1470cef81e7d9
           persist-credentials: false
           path: booster
 
       - name: Run certified-host quality aggregate
         env:
           RAN_EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          RAN_BOOSTER_HOST_SHA: 6c4c3d79abff8e94623be5374d43b0364dc6ebdd
+          RAN_BOOSTER_HOST_SHA: 3dd24af3147c26a13ccf179e2aa1470cef81e7d9
           RAN_BOOSTER_CORE_PATH: ${{ github.workspace }}/booster
           RAN_CI_PHASE_STATE: ${{ runner.temp }}/provider-phase-${{ matrix.php }}
         working-directory: provider
         run: bash scripts/ci-quality-phase.sh host
-
-      - name: Check out failure-carrier proof host
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          repository: RocketsAreNostalgic/ran-booster
-          ref: 67267de6d95db86188e20a3854bcd6cb3df18f86
-          persist-credentials: false
-          path: carrier-host
-
-      - name: Prove provider failures with the released carrier
-        working-directory: provider
-        env:
-          RAN_BOOSTER_CORE_PATH: ${{ github.workspace }}/carrier-host
-        run: |
-          set -euo pipefail
-          test "$(git -C "$RAN_BOOSTER_CORE_PATH" rev-parse HEAD)" = 67267de6d95db86188e20a3854bcd6cb3df18f86
-          test -f "$RAN_BOOSTER_CORE_PATH/RAN/RepositoryProvider/ProviderFailure.php"
-          test -f "$RAN_BOOSTER_CORE_PATH/RAN/RepositoryProvider/ProviderRequestFailed.php"
-          composer install --working-dir="$RAN_BOOSTER_CORE_PATH" --no-dev --no-interaction --prefer-dist --no-progress
-          vendor/bin/phpunit --configuration phpunit.xml --filter 'RepositoryResolverTest|DiagnosticsTest|CredentialExpiryValidationTest|ReleaseCandidateListingTest|PublicReleaseResultMappingTest' --fail-on-phpunit-deprecation
 
   quality:
     name: quality

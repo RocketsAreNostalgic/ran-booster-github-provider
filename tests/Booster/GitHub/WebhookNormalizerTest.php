@@ -166,11 +166,7 @@ final class WebhookNormalizerTest extends TestCase {
 		self::assertTrue( $envelope->is_probe(), 'A ping is accepted whatever its body holds.' );
 		self::assertSame( array(), $envelope->get_events() );
 		self::assertSame( $expected, $method->invoke( $normalizer, $body ) );
-		$envelope_class = new \ReflectionClass( $envelope );
-		if ( $envelope_class->hasMethod( 'get_repository_id' ) ) {
-			// A host that carries the id reports exactly what the provider extracted; an older host ignores the argument.
-			self::assertSame( $expected, $envelope_class->getMethod( 'get_repository_id' )->invoke( $envelope ) );
-		}
+		self::assertSame( $expected, $envelope->get_repository_id() );
 	}
 
 	public function test_signed_unrelated_event_is_ignored_without_parsing_its_body(): void {
@@ -885,9 +881,6 @@ final class WebhookNormalizerTest extends TestCase {
 	}
 
 	private function assert_reason( WebhookEnvelope|WebhookRejected $result, ?string $reason ): void {
-		$carrier = new \ReflectionClass( $result );
-		if ( $carrier->hasMethod( 'get_reason' ) ) {
-			self::assertSame( $reason, $carrier->getMethod( 'get_reason' )->invoke( $result ) );
-		}
+		self::assertSame( $reason, $result->get_reason() );
 	}
 }

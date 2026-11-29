@@ -30,8 +30,7 @@ use RAN\RepositoryProvider\RepositoryReleaseCandidateListing;
 use RAN\RepositoryProvider\RepositoryReleaseInspector;
 use RAN\RepositoryProvider\RepositoryReleaseMetadata;
 use RAN\RepositoryProvider\RepositoryReleaseNativeTargets;
-use RAN\RepositoryProvider\RepositoryWebhookFitness;
-use RAN\RepositoryProvider\RepositoryWebhookManagement;
+use RAN\RepositoryProvider\RepositoryWebhookLifecycle;
 use RAN\RepositoryProvider\RepositoryWebhookSettingsLink;
 use RAN\RepositoryProvider\WebhookNormalizer;
 use ReflectionClass;
@@ -89,7 +88,7 @@ final class VendorConformanceTest extends TestCase {
 		self::assertTrue( $composition_method->isStatic() );
 		self::assertTrue( $provider_reflection->getConstructor()?->isPrivate() );
 		self::assertSame(
-			array( 'compatibility_contract', 'create' ),
+			array( 'create' ),
 			array_values(
 				array_map(
 					static fn ( ReflectionMethod $method ): string => $method->getName(),
@@ -203,8 +202,7 @@ final class VendorConformanceTest extends TestCase {
 				ProviderCredentialPolicySupplier::class,
 				WebhookNormalizer::class,
 				RepositoryWebhookSettingsLink::class,
-				RepositoryWebhookFitness::class,
-				RepositoryWebhookManagement::class,
+				RepositoryWebhookLifecycle::class,
 				RepositoryReleaseAcquirer::class,
 				RepositoryReleaseCandidateListing::class,
 				RepositoryReleaseInspector::class,

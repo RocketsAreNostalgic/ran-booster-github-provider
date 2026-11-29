@@ -7,8 +7,11 @@ use RAN\Provider\ProviderCapability;
 use RAN\RepositoryProvider\ArchiveRequest;
 use RAN\RepositoryProvider\PreparedArchive;
 use RAN\RepositoryProvider\ProviderDiagnostics;
+use RAN\RepositoryProvider\ProviderFailure;
 use RAN\RepositoryProvider\ProviderMetadata;
 use RAN\RepositoryProvider\ProviderRegistrationContext;
+use RAN\RepositoryProvider\ProviderRegistry;
+use RAN\RepositoryProvider\ProviderRequestFailed;
 use RAN\RepositoryProvider\RepositoryDescriptor;
 use RAN\RepositoryProvider\RepositoryLookupRequest;
 use RAN\RepositoryProvider\RepositoryProvider;
@@ -20,6 +23,8 @@ use RAN\RepositoryProvider\RepositoryReleaseWorkflowPreview;
 use RAN\RepositoryProvider\RepositoryReleaseWorkflowResult;
 use RAN\RepositoryProvider\RepositoryReleaseWorkflowStatus;
 use RAN\RepositoryProvider\RepositoryReleaseWorkflowTarget;
+use RAN\RepositoryProvider\RepositoryWebhookLifecycle;
+use RAN\RepositoryProvider\RepositoryWebhookOperationResult;
 
 // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Retain this process-local CLI gate binding; this script never enters the WordPress runtime.
 $core_root = getenv( 'RAN_BOOSTER_CORE_PATH' );
@@ -112,6 +117,45 @@ $contracts = array(
 		'workflow_setup'   => array( array( array( 'target', RepositoryReleaseWorkflowTarget::class ), array( 'key', 'string' ), array( 'confirmation', 'string' ), array( 'preflight', RepositoryReleaseWorkflowPreflight::class ), array( 'credential_id', '?string' ), array( 'progress', '?RAN\\Activity\\ActivityProgress' ) ), RepositoryReleaseWorkflowResult::class ),
 		'workflow_outcome' => array( array( array( 'target', RepositoryReleaseWorkflowTarget::class ), array( 'credential_id', '?string' ), array( 'progress', '?RAN\\Activity\\ActivityProgress' ) ), RepositoryReleaseWorkflowResult::class ),
 	),
+	RepositoryWebhookLifecycle::class            => array(
+		'upsert' => array(
+			array(
+				array( 'repository_id', 'string' ),
+				array( 'repository', 'string' ),
+				array( 'callback_url', 'string' ),
+				array( 'credential_profile_id', '?string' ),
+				array( 'signing_secret', 'string' ),
+			),
+			RepositoryWebhookOperationResult::class,
+		),
+		'check'  => array(
+			array(
+				array( 'repository_id', 'string' ),
+				array( 'repository', 'string' ),
+				array( 'callback_url', 'string' ),
+				array( 'credential_profile_id', '?string' ),
+			),
+			RepositoryWebhookOperationResult::class,
+		),
+		'ping'   => array(
+			array(
+				array( 'repository_id', 'string' ),
+				array( 'repository', 'string' ),
+				array( 'callback_url', 'string' ),
+				array( 'credential_profile_id', '?string' ),
+			),
+			RepositoryWebhookOperationResult::class,
+		),
+		'delete' => array(
+			array(
+				array( 'repository_id', 'string' ),
+				array( 'repository', 'string' ),
+				array( 'callback_url', 'string' ),
+				array( 'credential_profile_id', '?string' ),
+			),
+			RepositoryWebhookOperationResult::class,
+		),
+	),
 );
 
 // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Retain this process-local CLI gate binding; this script never enters the WordPress runtime.
@@ -141,6 +185,20 @@ if ( 4 !== ( new ReflectionClass( RepositoryReleaseWorkflowManagementV4::class )
 }
 if ( ! ( new ReflectionClass( RepositoryReleaseWorkflowManagementV4::class ) )->isSubclassOf( ProviderCapability::class ) ) {
 	throw new RuntimeException( 'Release workflow V4 must remain a provider capability.' );
+}
+if ( 'repository-webhook-management' !== ( new ReflectionClass( RepositoryWebhookLifecycle::class ) )->getConstant( 'OPERATION' )
+	|| 4 !== ( new ReflectionClass( RepositoryWebhookLifecycle::class ) )->getConstant( 'VERSION' )
+	|| ! ( new ReflectionClass( RepositoryWebhookLifecycle::class ) )->isSubclassOf( ProviderCapability::class )
+	|| array() === ( new ReflectionMethod( RepositoryWebhookLifecycle::class, 'upsert' ) )->getParameters()[4]->getAttributes( \SensitiveParameter::class )
+) {
+	throw new RuntimeException( 'Unexpected webhook lifecycle V4 host contract.' );
+}
+if ( ! class_exists( ProviderFailure::class )
+	|| ! ( new ReflectionClass( ProviderFailure::class ) )->hasProperty( 'source_code' )
+	|| ! class_exists( ProviderRequestFailed::class )
+	|| ! ( new ReflectionClass( ProviderRegistry::class ) )->hasMethod( 'supersede_github' )
+) {
+	throw new RuntimeException( 'Required Booster beta.51 carrier or supersession contract is unavailable.' );
 }
 
 // Historical selection is per-provider capability, not a global Provider API bump.

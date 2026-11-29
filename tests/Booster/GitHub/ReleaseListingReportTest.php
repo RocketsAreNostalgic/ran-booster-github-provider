@@ -143,13 +143,8 @@ final class ReleaseListingReportTest extends TestCase {
 		$result    = $provider->list_release_candidates( 'plugin', new RepositoryReference( 'owner/example', '123456789', false, null ), 'stable' );
 		self::assertCount( 1, $result->candidates );
 		self::assertSame( '50', $result->candidates[0]->provider_release_id );
-		if ( property_exists( RepositoryReleaseCandidateList::class, 'search_exhausted' ) && property_exists( RepositoryReleaseCandidateList::class, 'diagnostics' ) ) {
-			$fields = get_object_vars( $result );
-			self::assertSame( $expected_search, $fields['search_exhausted'] );
-			self::assertSame( $expected_report, $fields['diagnostics'] );
-		} else {
-			self::assertSame( array( 'candidates' ), array_keys( get_object_vars( $result ) ) );
-		}
+		self::assertSame( $expected_search, $result->search_exhausted );
+		self::assertSame( $expected_report, $result->diagnostics );
 		self::assertSame( array(), NeutralReleaseUpdaterFixtures::requests() );
 	}
 }

@@ -37,7 +37,7 @@ final class D23ReleaseFacade implements ReleaseTrackingFacade {
 		return $this->preflight_contract_unavailable ? null : ( $this->preflight_response ?? new ReleaseTrackingPreflight( $this->preflight_code, 'example-plugin' ) );
 	}
 	// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundInImplementedInterfaceAfterLastUsed -- Core release-tracking interface requires these parameters; this fixture returns a fixed unused-operation result.
-	public function enable( string $type, string $identifier, int $expected_source_revision, string $channel, string $nonce ): ReleaseTrackingResult {
+	public function enable( string $type, string $identifier, int $expected_source_revision, string $channel, string $nonce, string $confirmed_older_release_identity = '', string $confirmed_older_release_tag = '' ): ReleaseTrackingResult {
 		return ReleaseTrackingResult::failed( 'unused', 'unused' );
 	}
 	// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundInImplementedInterfaceAfterLastUsed -- Core release-tracking interface requires these parameters; this fixture returns a fixed unused-operation result.

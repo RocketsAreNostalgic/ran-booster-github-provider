@@ -6,6 +6,14 @@ declare(strict_types=1);
 // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedNamespaceFound -- This fixture must occupy the exact Core namespace to intercept the existing host contract.
 namespace RAN\Deployment;
 
+function get_temp_dir(): string {
+	return sys_get_temp_dir();
+}
+
+function trailingslashit( string $value ): string {
+	return rtrim( $value, '/\\' ) . '/';
+}
+
 /** @param int<1,max> $length */
 function random_bytes( int $length ): string {
 	$value = $GLOBALS['ran_booster_custody_random_bytes'] ?? null;

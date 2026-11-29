@@ -139,3 +139,17 @@ if ( ! function_exists( 'wp_tempnam' ) ) {
 		return $path;
 	}
 }
+
+if ( ! function_exists( 'get_temp_dir' ) ) {
+	// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedFunctionFound -- The WordPress stand-in must retain the exact global function name called by the code under test.
+	function get_temp_dir(): string {
+		return sys_get_temp_dir();
+	}
+}
+
+if ( ! function_exists( 'trailingslashit' ) ) {
+	// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedFunctionFound -- The WordPress stand-in must retain the exact global function name called by the code under test.
+	function trailingslashit( string $value ): string {
+		return rtrim( $value, '/\\' ) . '/';
+	}
+}

@@ -9,10 +9,9 @@ require_once dirname( __DIR__, 2 ) . '/Support/NeutralReleaseUpdaterFixtures.php
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RAN\BoosterGitHubProvider\V1\GitHubProvider;
+use RAN\RepositoryProvider\ProviderFailure;
 use RAN\RepositoryProvider\RepositoryReference;
 use RAN\RepositoryProvider\RepositoryReleaseAcquisitionRejected;
-use RAN\RepositoryProvider\RepositoryReleaseCandidate;
-use RAN\RepositoryProvider\RepositoryReleaseInspection;
 use RAN\RepositoryProvider\RepositoryReleaseInspectionRejected;
 use RAN\RepositoryProvider\RepositoryReleaseReadUnavailable;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\EmptyAuthenticatedWebhookDeliveryEvidenceReader;
@@ -113,14 +112,10 @@ final class PublicReleaseResultMappingTest extends TestCase {
 		self::assertCount( 2, $result->candidates );
 		self::assertSame( '43', $result->candidates[0]->provider_release_id );
 		self::assertSame( '42', $result->candidates[1]->provider_release_id );
-		if ( property_exists( RepositoryReleaseCandidate::class, 'artifact_identity' ) ) {
-			$missing = get_object_vars( $result->candidates[0] );
-			$found   = get_object_vars( $result->candidates[1] );
-			self::assertSame( '', $missing['artifact_identity'] );
-			self::assertSame( '', $missing['artifact_sha256'] );
-			self::assertSame( '810', $found['artifact_identity'] );
-			self::assertSame( $sha256, $found['artifact_sha256'] );
-		}
+		self::assertSame( '', $result->candidates[0]->artifact_identity );
+		self::assertSame( '', $result->candidates[0]->artifact_sha256 );
+		self::assertSame( '810', $result->candidates[1]->artifact_identity );
+		self::assertSame( $sha256, $result->candidates[1]->artifact_sha256 );
 		self::assertSame( 1, $source->list_calls );
 		self::assertSame( 0, $source->inspect_calls );
 		self::assertSame( 0, $source->acquire_calls );
@@ -133,11 +128,8 @@ final class PublicReleaseResultMappingTest extends TestCase {
 			$source = new PublicReleaseSourceFixture( array(), $this->envelope( true, 'release_inspected', $extra + $facts, 'complete' ), array() );
 			$result = $this->provider( $source )->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
 			self::assertSame( $facts['fingerprint'], $result->fingerprint );
-			if ( property_exists( RepositoryReleaseInspection::class, 'artifact_identity' ) ) {
-				$fields = get_object_vars( $result );
-				self::assertSame( $extra['artifact_identity'] ?? '', $fields['artifact_identity'] );
-				self::assertSame( $facts['artifact_sha256'], $fields['artifact_sha256'] );
-			}
+			self::assertSame( $extra['artifact_identity'] ?? '', $result->artifact_identity );
+			self::assertSame( $facts['artifact_sha256'], $result->artifact_sha256 );
 			self::assertSame( 0, $source->list_calls );
 			self::assertSame( 1, $source->inspect_calls );
 			self::assertSame( 0, $source->acquire_calls );
@@ -171,16 +163,12 @@ final class PublicReleaseResultMappingTest extends TestCase {
 				self::assertSame( 'GitHub release ' . $name . ' requires a direct filesystem.', $failure->getMessage() );
 				self::assertSame( 501, $failure->getCode() );
 				self::assertSame( 0, $source->inspect_calls + $source->acquire_calls, 'The public source is not reached.' );
-				if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-					self::assertInstanceOf( RepositoryReleaseReadUnavailable::class, $failure );
-					$carried = \RAN\RepositoryProvider\ProviderFailure::carried( $failure );
-					self::assertNotNull( $carried );
-					self::assertSame( 'site_filesystem_unsupported', $carried->reason );
-					self::assertNull( $carried->http_status );
-					self::assertNull( $carried->retry_after );
-				} else {
-					self::assertNotInstanceOf( RepositoryReleaseReadUnavailable::class, $failure );
-				}
+				self::assertInstanceOf( RepositoryReleaseReadUnavailable::class, $failure );
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried );
+				self::assertSame( 'site_filesystem_unsupported', $carried->reason );
+				self::assertNull( $carried->http_status );
+				self::assertNull( $carried->retry_after );
 			}
 		}
 	}
@@ -253,16 +241,12 @@ final class PublicReleaseResultMappingTest extends TestCase {
 				} catch ( \RuntimeException $failure ) {
 					self::assertSame( 'GitHub release ' . $name . ' requires a direct filesystem.', $failure->getMessage(), $name );
 					self::assertSame( 501, $failure->getCode(), $name );
-					if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-						self::assertInstanceOf( RepositoryReleaseReadUnavailable::class, $failure, $name );
-						$carried = \RAN\RepositoryProvider\ProviderFailure::carried( $failure );
-						self::assertNotNull( $carried );
-						self::assertSame( 'site_filesystem_unsupported', $carried->reason );
-						self::assertNull( $carried->http_status );
-						self::assertNull( $carried->retry_after );
-					} else {
-						self::assertNotInstanceOf( RepositoryReleaseReadUnavailable::class, $failure, $name );
-					}
+					self::assertInstanceOf( RepositoryReleaseReadUnavailable::class, $failure, $name );
+					$carried = ProviderFailure::carried( $failure );
+					self::assertNotNull( $carried );
+					self::assertSame( 'site_filesystem_unsupported', $carried->reason );
+					self::assertNull( $carried->http_status );
+					self::assertNull( $carried->retry_after );
 				}
 			}
 		}
@@ -416,8 +400,7 @@ final class PublicReleaseResultMappingTest extends TestCase {
 				self::fail( 'A failed listing must not become a candidate list.' );
 			} catch ( \RuntimeException $failure ) {
 				$is_filesystem = 'filesystem_unsupported' === $code;
-				$expects_read  = in_array( $code, array( 'credential_unavailable', 'repository_access_unavailable', 'rate_limited' ), true )
-					|| ( $is_filesystem && class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) && property_exists( RepositoryReleaseReadUnavailable::class, 'failure' ) );
+				$expects_read  = in_array( $code, array( 'credential_unavailable', 'repository_access_unavailable', 'rate_limited', 'filesystem_unsupported' ), true );
 				self::assertSame( $message, $failure->getMessage(), $code );
 				self::assertSame( $is_filesystem ? 501 : 502, $failure->getCode(), $code );
 				self::assertSame( $expects_read, $failure instanceof RepositoryReleaseReadUnavailable, $code );
@@ -444,17 +427,13 @@ final class PublicReleaseResultMappingTest extends TestCase {
 			} catch ( RepositoryReleaseReadUnavailable $failure ) {
 				self::assertSame( 'GitHub release listing is rate limited.', $failure->getMessage() );
 				self::assertSame( 502, $failure->getCode() );
-				if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-					$carried = \RAN\RepositoryProvider\ProviderFailure::carried( $failure );
-					self::assertNotNull( $carried );
-					self::assertSame( 'rate_limited', $carried->reason );
-					self::assertSame( $expected_retry, $carried->retry_after );
-					self::assertNull( $carried->http_status );
-					self::assertNull( $carried->reset_at );
-					self::assertNull( $carried->credential_expires_at );
-				} else {
-					self::assertArrayNotHasKey( 'failure', get_object_vars( $failure ) );
-				}
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried );
+				self::assertSame( 'rate_limited', $carried->reason );
+				self::assertSame( $expected_retry, $carried->retry_after );
+				self::assertNull( $carried->http_status );
+				self::assertNull( $carried->reset_at );
+				self::assertNull( $carried->credential_expires_at );
 			}
 		}
 	}
@@ -508,12 +487,10 @@ final class PublicReleaseResultMappingTest extends TestCase {
 			self::fail( 'The rate-limited inspection must stop.' );
 		} catch ( RepositoryReleaseReadUnavailable $failure ) {
 			self::assertSame( 'GitHub release inspection is rate limited.', $failure->getMessage() );
-			if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-				$carried = \RAN\RepositoryProvider\ProviderFailure::carried( $failure );
-				self::assertNotNull( $carried );
-				self::assertSame( 'rate_limited', $carried->reason );
-				self::assertSame( 60, $carried->retry_after );
-			}
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'rate_limited', $carried->reason );
+			self::assertSame( 60, $carried->retry_after );
 		}
 	}
 

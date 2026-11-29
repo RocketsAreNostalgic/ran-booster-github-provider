@@ -54,7 +54,7 @@ final class SourceCodeEmissionTest extends TestCase {
 			$result = $browser->validate_credential( 'profile' );
 			self::assertSame( 'unavailable', $result->reason );
 			self::assertFalse( $result->is_valid() );
-			$failure = get_object_vars( $result )['failure'] ?? null;
+			$failure = $result->failure;
 		} else {
 			try {
 				match ( $operation ) {
@@ -67,25 +67,16 @@ final class SourceCodeEmissionTest extends TestCase {
 				};
 				self::fail( 'The transport failure must still be reported.' );
 			} catch ( RuntimeException $exception ) {
-				$failure = class_exists( ProviderFailure::class ) ? ProviderFailure::carried( $exception ) : null;
-				self::assertSame( null !== $failure || 'browse' === $operation ? 504 : 502, $exception->getCode() );
+				$failure = ProviderFailure::carried( $exception );
+				self::assertSame( 504, $exception->getCode() );
 				self::assertStringNotContainsString( 'wp_http.', $exception->getMessage() );
 			}
 		}
-		if ( class_exists( ProviderFailure::class ) ) {
-			self::assertInstanceOf( ProviderFailure::class, $failure );
-			self::assertSame( 'http_request_not_executed' === $code ? 'blocked_by_site' : 'transport_other', $failure->reason );
-			self::assertNull( $failure->http_status );
-			self::assertNull( $failure->retry_after );
-			$fields = get_object_vars( $failure );
-			if ( property_exists( ProviderFailure::class, 'source_code' ) ) {
-				self::assertSame( $expected, $fields['source_code'] );
-			} else {
-				self::assertArrayNotHasKey( 'source_code', $fields );
-			}
-		} else {
-			self::assertNull( $failure );
-		}
+		self::assertInstanceOf( ProviderFailure::class, $failure );
+		self::assertSame( 'http_request_not_executed' === $code ? 'blocked_by_site' : 'transport_other', $failure->reason );
+		self::assertNull( $failure->http_status );
+		self::assertNull( $failure->retry_after );
+		self::assertSame( $expected, $failure->source_code );
 		self::assertCount( 1, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 	}
 
@@ -103,10 +94,9 @@ final class SourceCodeEmissionTest extends TestCase {
 			}
 			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset( $this->response( $status ) );
 			$result  = $browser->validate_credential( 'profile' );
-			$failure = get_object_vars( $result )['failure'] ?? null;
-			if ( null !== $failure && class_exists( ProviderFailure::class ) && property_exists( ProviderFailure::class, 'source_code' ) ) {
-				self::assertNull( get_object_vars( $failure )['source_code'] );
-			}
+			$failure = $result->failure;
+			self::assertInstanceOf( ProviderFailure::class, $failure );
+			self::assertNull( $failure->source_code );
 		}
 	}
 
@@ -127,10 +117,9 @@ final class SourceCodeEmissionTest extends TestCase {
 			}
 		}
 		$result  = $browser->validate_credential( 'missing' );
-		$failure = get_object_vars( $result )['failure'] ?? null;
-		if ( null !== $failure && class_exists( ProviderFailure::class ) && property_exists( ProviderFailure::class, 'source_code' ) ) {
-			self::assertNull( get_object_vars( $failure )['source_code'] );
-		}
+		$failure = $result->failure;
+		self::assertInstanceOf( ProviderFailure::class, $failure );
+		self::assertNull( $failure->source_code );
 	}
 
 	/** @return iterable<string, array{string}> */
@@ -172,15 +161,13 @@ final class SourceCodeEmissionTest extends TestCase {
 			$provider->list_release_candidates( 'plugin', new RepositoryReference( 'owner/example', '42', false, null ), 'stable' );
 			self::fail( 'The rate limit was not reported.' );
 		} catch ( RuntimeException $exception ) {
-			$failure = class_exists( ProviderFailure::class ) ? ProviderFailure::carried( $exception ) : null;
-			if ( 'rate_limited' === $code && class_exists( ProviderFailure::class ) && property_exists( \RAN\RepositoryProvider\RepositoryReleaseReadUnavailable::class, 'failure' ) ) {
+			$failure = ProviderFailure::carried( $exception );
+			if ( 'rate_limited' === $code ) {
 				self::assertInstanceOf( ProviderFailure::class, $failure );
 				self::assertSame( 'rate_limited', $failure->reason );
 				self::assertSame( 30, $failure->retry_after );
 				self::assertNull( $failure->http_status );
-				if ( property_exists( ProviderFailure::class, 'source_code' ) ) {
-					self::assertSame( 'release_updater.rate_limited', get_object_vars( $failure )['source_code'] );
-				}
+				self::assertSame( 'release_updater.rate_limited', $failure->source_code );
 			} else {
 				self::assertNull( $failure );
 			}
@@ -188,12 +175,9 @@ final class SourceCodeEmissionTest extends TestCase {
 	}
 
 	private function assert_no_source_code( RuntimeException $exception ): void {
-		$failure = class_exists( ProviderFailure::class ) ? ProviderFailure::carried( $exception ) : null;
-		if ( null !== $failure && class_exists( ProviderFailure::class ) && property_exists( ProviderFailure::class, 'source_code' ) ) {
-			self::assertNull( get_object_vars( $failure )['source_code'] );
-		} else {
-			self::assertNotSame( '', $exception->getMessage() );
-		}
+		$failure = ProviderFailure::carried( $exception );
+		self::assertInstanceOf( ProviderFailure::class, $failure );
+		self::assertNull( $failure->source_code );
 	}
 
 	/** @return array<string, mixed> */

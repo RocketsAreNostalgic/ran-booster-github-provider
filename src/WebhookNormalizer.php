@@ -111,7 +111,7 @@ final readonly class WebhookNormalizer implements WebhookNormalizerContract {
 
 		if ( 'ping' === $event ) {
 			$this->assert_operation?->__invoke();
-			return CoreContractBridge::webhook_probe( $this->ping_repository_id( $body ) );
+			return WebhookEnvelope::probe( $this->ping_repository_id( $body ) );
 		}
 
 		if ( 'push' !== $event ) {
@@ -122,7 +122,7 @@ final readonly class WebhookNormalizer implements WebhookNormalizerContract {
 		$push    = $this->validate_push_payload( $payload );
 
 		if ( ! $this->policy->authorize_webhook( $verification, $push['repository_id'], $push['repository'] ) ) {
-			throw CoreContractBridge::webhook_rejected( 401, 'Webhook authentication failed.', 'scope_mismatch' );
+			throw new WebhookRejected( 401, 'Webhook authentication failed.', 'scope_mismatch' );
 		}
 
 		if ( $push['deleted'] || ! str_starts_with( $push['ref'], 'refs/heads/' ) ) {
@@ -156,7 +156,7 @@ final readonly class WebhookNormalizer implements WebhookNormalizerContract {
 
 	private function ignored( ?string $reason = null ): WebhookEnvelope {
 		$this->assert_operation?->__invoke();
-		return CoreContractBridge::webhook_ignored( $reason );
+		return WebhookEnvelope::ignored( $reason );
 	}
 
 	private function event( WebhookRequest $request ): string {

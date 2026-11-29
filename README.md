@@ -1,6 +1,6 @@
 # RAN Booster GitHub Provider
 
-> Reporting candidate: requires Provider API 15 / Add-on API 17. CI selects merged Core #835 source revision `6c4c3d79abff8e94623be5374d43b0364dc6ebdd`; this is not released-Core certification.
+> Requires Provider API 15 / Add-on API 17 (`RepositoryWebhookLifecycle` v4, workflow V4). CI pins published Core `v1.0.0-beta.51` (`3dd24af3147c26a13ccf179e2aa1470cef81e7d9`).
 > Workflow V4 accepts optional progress-only handles. Core stores assessment and failure history; this package retains setup claims, previews and pull-request records.
 
 `ran/booster-github-provider` is the first-party GitHub implementation for
@@ -35,6 +35,7 @@ WordPress and Provider API requirements are host contracts, not Composer checks.
 | PHP | `^8.2` |
 | WordPress host | WordPress 7.0+ through a compatible Booster host |
 | Outer Provider API | Exactly `15`; not compatible with API 14 or earlier |
+| Webhook lifecycle capability | Stateless `RepositoryWebhookLifecycle` (`repository-webhook-management/4`) |
 | Release-workflow capability | Initial-only `RepositoryReleaseWorkflowManagementV4` |
 | Shared repository paths | `ran/updater-support ^1.0.0-beta.4`, locked beta.9 |
 | Release updater | `ran/wp-release-updater ~1.0.0-beta.12`, locked beta.21 / runtime protocol 11 |
@@ -57,11 +58,7 @@ may still use an older runtime under these requirements. The package lock's
 protocol-11 qualification does not mean the certified host or Example consumer
 resolves that runtime; each retains its own locked dependency composition.
 
-**Use the Provider version bundled with your chosen Booster release.** This API15
-candidate is qualified against the exact merged Core #835 source revision pinned in CI,
-as identified in [the contribution guide](CONTRIBUTING.md). Earlier beta.31/API14
-certification does not qualify this composition. Source-host analysis and tests
-do not establish package publication or installed-site/UI acceptance.
+**Use the Provider version bundled with your chosen Booster release.** This revision is qualified against published Core `v1.0.0-beta.51` pinned in CI, as identified in [the contribution guide](CONTRIBUTING.md). Earlier API 14 or webhook v3 hosts are not supported. Package analysis and unit tests do not substitute for installed-site or UI acceptance.
 
 This is prerelease software. Pin an immutable release and retain the consuming
 application's lockfile. Public contracts and prerelease persistence formats can
@@ -199,10 +196,9 @@ Maintainers should use [CONTRIBUTING.md](CONTRIBUTING.md) for quality commands,
 [AGENTS.md](AGENTS.md) for the repository engineering contract. The package is
 licensed under [GPL-2.0-or-later](LICENSE).
 
-## Reporting candidate compatibility
+## Host failure reporting and contract boundaries
 
-Branch-head failures use the optional Core failure carrier when both carrier
-classes exist. A branch 404 becomes `ref_not_found` only after one bounded,
+Branch-head failures carry Core's `ProviderFailure` via `ProviderRequestFailed`. A branch 404 becomes `ref_not_found` only after one bounded,
 redirect-disabled branch-list request proves Contents read access with the same
 authentication. Repository metadata access alone does not establish that
 permission. An unavailable or malformed probe keeps
@@ -212,14 +208,13 @@ The probe requests at most one branch, caps the response at 65,536 bytes and
 never paginates. A 410 carries `ref_not_found` without a probe.
 
 Branch redirects carry `redirect_blocked`. The provider never follows the
-redirect, infers a rename or carries its destination. Hosts without the failure
-carrier retain the existing exceptions, messages, codes and request sequence.
+redirect, infers a rename or carries its destination.
 Successful branch checks still require the requested branch name and a valid
 commit. These producer outcomes do not implement Core's branch-check wording or
 deleted-push Activity.
 
-Browse, lookup, revision, branch and path request failures also use the optional
-carrier. Authentication rejection, permission denial, rate limits and real HTTP
+Browse, lookup, revision, branch and path request failures also carry `ProviderFailure`.
+Authentication rejection, permission denial, rate limits and real HTTP
 4xx/5xx replies retain their known status; rate limits retain validated numeric
 retry/reset facts. A refused redirect stays blocked. Invalid replies and bounded
 browse-body overflows carry their existing response reasons. Core maps a carried
@@ -228,15 +223,15 @@ browse-body overflows carry their existing response reasons. Core maps a carried
 WordPress's documented `http_request_not_executed` code establishes
 `blocked_by_site`. Its generic `http_request_failed` code establishes only
 `transport_other`: the provider never derives timeout, DNS, TLS or unsafe-URL
-causes from its message. No source code is emitted.
+causes from its message.
 
-Credential validation keeps its existing result factories and attaches the known
-cause on capable hosts. Missing material, invalid stored shape and a failed store
+Credential validation keeps its existing result factories and attaches `ProviderFailure`.
+Missing material, invalid stored shape and a failed store
 read are distinct from GitHub rejecting authentication or denying permission.
 If a 401 also supplies a valid expiration header whose date has passed, the
 failure carries `credential_expired` and that UTC date. Missing or malformed
 headers do not prove expiration; success and permission denial retain their
-actual outcomes. Older hosts retain their prior factories and plain exceptions.
+actual outcomes.
 
 Partial repository lists keep the existing coarse contract. Transport/upstream
 failures and rejected repository entries use `PROVIDER`; actual local call,
@@ -246,15 +241,12 @@ partial causes, counts and retry facts need a future Core contract. Diagnostics
 distinguishes authentication rejection from permission denial and retains an
 unexpected failure for Core to log without showing its message.
 
-The remaining proof boundaries are recorded on
-[#114](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/114#issuecomment-6950091280).
-
-On hosts exposing `ProviderFailure::source_code`, transport failures carry
-`wp_http.` followed by the original string from `WP_Error::get_error_code()`.
+Transport failures carry `wp_http.` followed by the original string from
+`WP_Error::get_error_code()` in `ProviderFailure::source_code`.
 This origin identifies WordPress's HTTP layer: a filter or another plugin can
 supply that error code. It does not establish that WordPress core authored it.
-The existing listing rate-limit carrier similarly reports
-`release_updater.rate_limited` from the validated updater failure envelope.
+The listing rate-limit carrier similarly reports `release_updater.rate_limited`
+from the validated updater failure envelope.
 
 Core screens each whole reference, including its origin, without changing its
 spelling. Its 64-byte limit includes the origin. Rejected, non-string and
@@ -264,33 +256,19 @@ The reference never changes the closed failure reason, legacy code, retry facts
 or wording. Other HTTP-status and local failures keep an absent source code;
 GitHub messages, headers, bodies and exception codes do not supply one.
 
-Older hosts retain their existing carrier constructor or plain-exception path.
-The certified hosted checks predate this field and prove fallback compatibility;
-emission needs a focused pass against Core #1012 or later with its real screen.
-
 Release listings forward `search_exhausted` and the diagnostics report unchanged
-only when the updater supplies both fields and Core exposes both corresponding
-properties. Core owns normalization and screening. Older runtimes or hosts keep
-the candidates-only contract; no observation or stored history is invented.
-Inspection also forwards the updater's bounded `digest_missing` reason when the
-host supports rejection detail. The certified Core and consumer CI pins predate
-the listing properties, so those jobs prove fallback compatibility; forwarding
-requires a separate source-level pass against Core #1008 or later.
+when the updater supplies both fields. Core owns normalization and screening.
+Inspection also forwards the updater's bounded `digest_missing` reason via
+`RepositoryReleaseInspectionRejected`.
 
-Rename destinations await an agreed Core contract; source-code emission awaits Core's optional
-`source_code` member. The provider boundary and proposed release coordination are
-recorded in [provider #114](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/114#issuecomment-6946701211).
+Provider API 15, stateless `RepositoryWebhookLifecycle` (`repository-webhook-management/4`)
+and workflow V4 replace earlier API 14 / webhook v3 / workflow V3 contracts.
+Core owns webhook installation storage, durable assessment/failure history and
+replacement selection (`ProviderRegistry::supersede_github`); `GitHubProvider::create()`
+keeps passive construction and guarded operation lifetime.
 
-Provider API15 and workflow V4 replace the earlier API14/V3 source contract.
-Workflow results and operational setup records retain their domain meaning;
-Core now owns durable assessment/failure history. GitHub reports actual progress
-through the same public contract available to external providers. Source-host
-qualification precedes matching satellite releases and Core lock adoption; keep
-these proposals unmerged until their specific review and owner decisions.
-
-The [replacement compatibility contract](docs/replacement-compatibility.md)
-defines the passive bundled baseline, credential semantics, guarded operation
-lifetime and shared workflow-state ownership. It is groundwork for Core's
-replacement integration, not a standalone replacement plugin or activation claim.
-
-Historical archive source candidate: `ProviderMetadata::archive_api_version` is 2, and the GitHub compatibility revision is 2. A selected commit must be a canonical lowercase 40-character GitHub SHA. The provider rechecks repository identity, current access and exact commit resolution both when preparing and immediately before mutation; it never substitutes the current branch head. Neutral 64-character identities are refused before credential or network access. This requires the matching Core `ArchiveRequest::selected_commit` contract; CI pins the matching merged Core #835 source revision. Immutable delivery and installed qualification remain pending.
+`ProviderMetadata::archive_api_version` is 2. A selected commit must be a canonical
+lowercase 40-character GitHub SHA. The provider rechecks repository identity, current
+access and exact commit resolution both when preparing and immediately before mutation;
+it never substitutes the current branch head. Neutral 64-character identities are
+refused before credential or network access.

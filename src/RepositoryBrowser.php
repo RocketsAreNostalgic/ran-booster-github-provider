@@ -13,6 +13,8 @@ use RAN\RepositoryProvider\GitReferenceSyntax;
 use RAN\RepositoryProvider\CredentialValidationResult;
 use RAN\RepositoryProvider\ProviderCode;
 use RAN\RepositoryProvider\ProviderCredentialStore;
+use RAN\RepositoryProvider\ProviderFailure;
+use RAN\RepositoryProvider\ProviderRequestFailed;
 use RAN\RepositoryProvider\RepositoryBrowseMode;
 use RAN\RepositoryProvider\RepositoryBrowseRequest;
 use RAN\RepositoryProvider\RepositoryBrowseResult;
@@ -64,7 +66,7 @@ class RepositoryBrowser {
 				: '';
 
 			if ( '' === $token ) {
-				$this->fail_request( null === $credential ? 'credential_missing' : 'credential_format_invalid', 'The selected GitHub credential is not available.', 400 );
+				$this->fail_request( null === $credential ? 'credential_missing' : 'credential_format_invalid' );
 			}
 
 			$headers['Authorization'] = 'Bearer ' . $token;
@@ -78,36 +80,36 @@ class RepositoryBrowser {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			$this->fail_request( GitHubHttpClient::transport_reason( $response ), 'GitHub could not be reached. Please try again.', 502, source_code: GitHubHttpClient::http_source_code( $response ) );
+			$this->fail_request( GitHubHttpClient::transport_reason( $response ), source_code: GitHubHttpClient::http_source_code( $response ) );
 		}
 
 		$status         = (int) wp_remote_retrieve_response_code( $response );
 		$classification = GitHubHttpClient::classify_status( $status, $response );
 		if ( 'credential_rejected' === $classification ) {
-			$this->fail_request( 'credential_rejected', 'GitHub rejected the selected credential.', 401, $status );
+			$this->fail_request( 'credential_rejected', $status );
 		}
 
 		if ( 'rate_limited' === $classification ) {
-			$this->fail_request( 'rate_limited', 'GitHub API rate limit has been reached. Try again later.', 429, $status, $response );
+			$this->fail_request( 'rate_limited', $status, $response );
 		}
 
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', 'GitHub denied the repository request. Check repository access.', 403, $status );
+			$this->fail_request( 'permission_denied', $status );
 		}
 
 		if ( 'not_found' === $classification ) {
-			$this->fail_request( 'repository_not_found_or_no_access', 'GitHub could not find that repository, or the selected credential cannot access it.', 404, $status );
+			$this->fail_request( 'repository_not_found_or_no_access', $status );
 		}
 
 		if ( 'ok' !== $classification ) {
-			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), 'GitHub could not resolve that repository. Please try again.', 502, $status >= 400 && $status <= 599 ? $status : null );
+			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), $status >= 400 && $status <= 599 ? $status : null );
 		}
 
 		$item       = json_decode( wp_remote_retrieve_body( $response ), true, 512, JSON_BIGINT_AS_STRING );
 		$repository = $this->descriptor_from_item( $item, $credential_id );
 
 		if ( null === $repository || 0 !== strcasecmp( $full_name, $repository->locator ) ) {
-			$this->fail_request( 'response_invalid', 'GitHub returned an invalid repository response. Please try again.', 502 );
+			$this->fail_request( 'response_invalid' );
 		}
 
 		return $repository;
@@ -133,7 +135,7 @@ class RepositoryBrowser {
 		$identity  = $this->repository( $full_name, $credential_id, 15, 65536, $is_private );
 
 		if ( ! hash_equals( $expected_repository_id, $identity->provider_repository_id ) ) {
-			$this->fail_request( 'repository_identity_changed', 'GitHub returned an invalid repository identity while resolving the branch.', 502 );
+			$this->fail_request( 'repository_identity_changed' );
 		}
 
 		return $this->current_branch_head( $full_name, $branch, $credential_id, $is_private );
@@ -154,7 +156,7 @@ class RepositoryBrowser {
 		$identity  = $this->repository( $full_name, $credential_id, 15, 65536, $is_private );
 
 		if ( ! hash_equals( $expected_repository_id, $identity->provider_repository_id ) ) {
-			$this->fail_request( 'repository_identity_changed', 'GitHub returned an invalid repository identity while resolving the revision.', 502 );
+			$this->fail_request( 'repository_identity_changed' );
 		}
 
 		$probe_headers     = $this->authenticated_request_headers( $credential_id, $is_private );
@@ -170,42 +172,41 @@ class RepositoryBrowser {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			$this->fail_request( GitHubHttpClient::transport_reason( $response ), 'GitHub could not be reached to resolve the repository revision.', 502, source_code: GitHubHttpClient::http_source_code( $response ) );
+			$this->fail_request( GitHubHttpClient::transport_reason( $response ), source_code: GitHubHttpClient::http_source_code( $response ) );
 		}
 
 		$status         = (int) wp_remote_retrieve_response_code( $response );
 		$classification = GitHubHttpClient::classify_status( $status, $response );
 		if ( 'bad_request' === $classification ) {
-			$this->fail_request( 'http_4xx_other', 'GitHub rejected the repository revision.', 400, $status );
+			$this->fail_request( 'http_4xx_other', $status );
 		}
 		if ( 'credential_rejected' === $classification ) {
-			$this->fail_request( 'credential_rejected', 'GitHub rejected the selected credential while resolving the repository revision.', 401, $status );
+			$this->fail_request( 'credential_rejected', $status );
 		}
 		if ( 'rate_limited' === $classification ) {
 			// The retry type stores only a normalized integer delay and fixed message.
-			$this->fail_request( 'rate_limited', 'GitHub API rate limit has been reached. Try again later.', 429, $status, $response );
+			$this->fail_request( 'rate_limited', $status, $response );
 		}
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', 'GitHub denied access while resolving the repository revision.', 403, $status );
+			$this->fail_request( 'permission_denied', $status );
 		}
 		if ( 'not_found' === $classification ) {
-			$reason = CoreContractBridge::supports_failure_carrier()
-				&& $this->repository_contents_readable( $full_name, $ref, $probe_headers ) ? 'ref_not_found' : 'repository_not_found_or_no_access';
-			$this->fail_request( $reason, 'GitHub could not find that repository revision, or the selected credential cannot access it.', 404, $status );
+			$reason = $this->repository_contents_readable( $full_name, $ref, $probe_headers ) ? 'ref_not_found' : 'repository_not_found_or_no_access';
+			$this->fail_request( $reason, $status );
 		}
 		if ( 'gone' === $classification ) {
-			$this->fail_request( 'ref_not_found', 'The requested GitHub repository revision is no longer available.', 410, $status );
+			$this->fail_request( 'ref_not_found', $status );
 		}
 		if ( 'unprocessable' === $classification ) {
-			$this->fail_request( 'ref_not_found', 'GitHub could not find that repository revision.', 404, $status );
+			$this->fail_request( 'ref_not_found', $status );
 		}
 		if ( 'ok' !== $classification ) {
-			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), 'GitHub could not resolve the repository revision.', 502, $status >= 400 && $status <= 599 ? $status : null );
+			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), $status >= 400 && $status <= 599 ? $status : null );
 		}
 
 		$sha = trim( wp_remote_retrieve_body( $response ) );
 		if ( 1 !== preg_match( '/\A[0-9a-f]{40}\z/iD', $sha ) ) {
-			$this->fail_request( 'response_invalid', 'GitHub returned an invalid revision-resolution response.', 502 );
+			$this->fail_request( 'response_invalid' );
 		}
 
 		return strtolower( $sha );
@@ -235,57 +236,44 @@ class RepositoryBrowser {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			$this->fail_request( GitHubHttpClient::transport_reason( $response ), 'GitHub could not be reached to resolve the repository branch.', 502, source_code: GitHubHttpClient::http_source_code( $response ) );
+			$this->fail_request( GitHubHttpClient::transport_reason( $response ), source_code: GitHubHttpClient::http_source_code( $response ) );
 		}
 
 		$status         = (int) wp_remote_retrieve_response_code( $response );
 		$classification = GitHubHttpClient::classify_status( $status, $response );
 		if ( 'bad_request' === $classification ) {
-			$this->fail_request( 'http_4xx_other', 'GitHub rejected the repository branch.', 400, $status );
+			$this->fail_request( 'http_4xx_other', $status );
 		}
 
 		if ( 'credential_rejected' === $classification ) {
-			$this->fail_request( 'credential_rejected', 'GitHub rejected the selected credential while resolving the repository branch.', 401, $status );
+			$this->fail_request( 'credential_rejected', $status );
 		}
 
 		if ( 'rate_limited' === $classification ) {
 			// The retry type stores only a normalized integer delay and fixed message.
-			$this->fail_request( 'rate_limited', 'GitHub API rate limit has been reached. Try again later.', 429, $status, $response );
+			$this->fail_request( 'rate_limited', $status, $response );
 		}
 
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', 'GitHub denied access while resolving the repository branch.', 403, $status );
+			$this->fail_request( 'permission_denied', $status );
 		}
 
 		if ( 'not_found' === $classification ) {
-			if ( CoreContractBridge::supports_failure_carrier() ) {
-				$readable = $this->repository_contents_readable( $full_name, $branch, $headers );
-				$failure  = CoreContractBridge::request_failed( $readable ? 'ref_not_found' : 'repository_not_found_or_no_access', 404 );
-				if ( null !== $failure ) {
-					throw $failure;
-				}
-			}
-			throw new RuntimeException( 'GitHub could not find that repository branch, or the selected credential cannot access it.', 404 );
+			$readable = $this->repository_contents_readable( $full_name, $branch, $headers );
+			$this->fail_request( $readable ? 'ref_not_found' : 'repository_not_found_or_no_access', 404 );
 		}
 
 		if ( 'gone' === $classification ) {
-			$failure = CoreContractBridge::request_failed( 'ref_not_found', 410 );
-			if ( null !== $failure ) {
-				throw $failure;
-			}
-			throw new RuntimeException( 'The requested GitHub repository branch is no longer available.', 410 );
+			$this->fail_request( 'ref_not_found', 410 );
 		}
 
 		if ( 'redirect_blocked' === $classification ) {
 			// A redirect is refused, not evidence of a branch rename or its destination.
-			$failure = CoreContractBridge::request_failed( 'redirect_blocked' );
-			if ( null !== $failure ) {
-				throw $failure;
-			}
+			$this->fail_request( 'redirect_blocked' );
 		}
 
 		if ( 'ok' !== $classification ) {
-			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), 'GitHub could not resolve the repository branch.', 502, $status >= 400 && $status <= 599 ? $status : null );
+			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), $status >= 400 && $status <= 599 ? $status : null );
 		}
 
 		$data = json_decode( wp_remote_retrieve_body( $response ), true );
@@ -299,7 +287,7 @@ class RepositoryBrowser {
 			|| ! is_string( $sha )
 			|| 1 !== preg_match( '/\A[0-9a-f]{40}\z/iD', $sha )
 		) {
-			$this->fail_request( 'response_invalid', 'GitHub returned an invalid branch-resolution response.', 502 );
+			$this->fail_request( 'response_invalid' );
 		}
 
 		return strtolower( $sha );
@@ -324,7 +312,7 @@ class RepositoryBrowser {
 			GitHubHttpClient::build_request_args( 15, $headers, 1024 )
 		);
 		if ( is_wp_error( $response ) ) {
-			$this->fail_request( GitHubHttpClient::transport_reason( $response ), 'GitHub could not be reached to check the repository path.', 502, source_code: GitHubHttpClient::http_source_code( $response ) );
+			$this->fail_request( GitHubHttpClient::transport_reason( $response ), source_code: GitHubHttpClient::http_source_code( $response ) );
 		}
 		$status         = (int) wp_remote_retrieve_response_code( $response );
 		$classification = GitHubHttpClient::classify_status( $status, $response );
@@ -336,19 +324,19 @@ class RepositoryBrowser {
 			if ( $this->repository_contents_readable( $full_name, $ref, $headers ) ) {
 				return false;
 			}
-			$this->fail_request( 'repository_not_found_or_no_access', 'GitHub could not find the repository path, or the selected credential cannot access it.', 404, $status );
+			$this->fail_request( 'repository_not_found_or_no_access', $status );
 		}
 		if ( 'credential_rejected' === $classification ) {
-			$this->fail_request( 'credential_rejected', 'GitHub rejected the selected credential while checking the repository path.', 401, $status );
+			$this->fail_request( 'credential_rejected', $status );
 		}
 		if ( 'rate_limited' === $classification ) {
-			$this->fail_request( 'rate_limited', 'GitHub API rate limit has been reached. Try again later.', 429, $status, $response );
+			$this->fail_request( 'rate_limited', $status, $response );
 		}
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', 'GitHub denied access while checking the repository path.', 403, $status );
+			$this->fail_request( 'permission_denied', $status );
 		}
 		if ( 'ok' !== $classification ) {
-			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), 'GitHub could not check the repository path.', 502, $status >= 400 && $status <= 599 ? $status : null );
+			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), $status >= 400 && $status <= 599 ? $status : null );
 		}
 
 		// GitHub returns a JSON list for a directory and an object for a file,
@@ -362,14 +350,14 @@ class RepositoryBrowser {
 			return false;
 		}
 
-		$this->fail_request( 'response_invalid', 'GitHub could not check the repository path.', 502 );
+		$this->fail_request( 'response_invalid' );
 	}
 
 	public function validate_credential( string $credential_id, float $timeout = 15.0 ): CredentialValidationResult {
 		try {
 			$credential = $this->read_credential_material( $credential_id );
 		} catch ( RuntimeException $exception ) {
-			if ( class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) && 'credential_store_unavailable' === \RAN\RepositoryProvider\ProviderFailure::carried( $exception )?->reason ) {
+			if ( 'credential_store_unavailable' === ProviderFailure::carried( $exception )?->reason ) {
 				return $this->validation_failure( 'unavailable', 'credential_store_unavailable' );
 			}
 			throw $exception;
@@ -480,7 +468,7 @@ class RepositoryBrowser {
 			: '';
 
 		if ( '' === $token ) {
-			$this->fail_request( null === $credential ? 'credential_missing' : 'credential_format_invalid', 'The selected GitHub credential is not available.', 400 );
+			$this->fail_request( null === $credential ? 'credential_missing' : 'credential_format_invalid' );
 		}
 
 		$headers                  = $this->request_headers();
@@ -510,7 +498,7 @@ class RepositoryBrowser {
 				: '';
 
 			if ( '' === $token ) {
-				$this->fail_request( null === $credential ? 'credential_missing' : 'credential_format_invalid', 'The selected GitHub credential is not available.', 400 );
+				$this->fail_request( null === $credential ? 'credential_missing' : 'credential_format_invalid' );
 			}
 
 			$headers['Authorization'] = 'Bearer ' . $token;
@@ -606,7 +594,7 @@ class RepositoryBrowser {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			$this->fail_request( GitHubHttpClient::transport_reason( $response ), 'GitHub could not be reached. Please try again.', 504, source_code: GitHubHttpClient::http_source_code( $response ) );
+			$this->fail_request( GitHubHttpClient::transport_reason( $response ), source_code: GitHubHttpClient::http_source_code( $response ) );
 		}
 
 		$body   = wp_remote_retrieve_body( $response );
@@ -614,36 +602,36 @@ class RepositoryBrowser {
 		try {
 			$request->accept_response_body( $body );
 		} catch ( RuntimeException $exception ) {
-			if ( 413 === $exception->getCode() && CoreContractBridge::supports_failure_carrier() ) {
-				$this->fail_request( 'response_too_large', 'GitHub repository response exceeded the safe size limit.', 413 );
+			if ( 413 === $exception->getCode() ) {
+				$this->fail_request( 'response_too_large' );
 			}
 			throw $exception;
 		}
 
 		$classification = GitHubHttpClient::classify_status( $status, $response );
 		if ( 'credential_rejected' === $classification ) {
-			$this->fail_request( 'credential_rejected', 'GitHub rejected the selected credential.', 401, $status );
+			$this->fail_request( 'credential_rejected', $status );
 		}
 		if ( 'rate_limited' === $classification ) {
-			$this->fail_request( 'rate_limited', 'GitHub API rate limit has been reached. Try again later.', 429, $status, $response );
+			$this->fail_request( 'rate_limited', $status, $response );
 		}
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', 'GitHub denied repository access. Check credential permissions.', 403, $status );
+			$this->fail_request( 'permission_denied', $status );
 		}
 		if ( 'not_found' === $classification ) {
-			$this->fail_request( 'repository_not_found_or_no_access', 'GitHub could not find that user or organisation.', 404, $status );
+			$this->fail_request( 'repository_not_found_or_no_access', $status );
 		}
 		if ( 'ok' !== $classification ) {
-			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), 'GitHub could not list repositories. Please try again.', 502, $status >= 400 && $status <= 599 ? $status : null );
+			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), $status >= 400 && $status <= 599 ? $status : null );
 		}
 
 		$data = json_decode( $body, true, 512, JSON_BIGINT_AS_STRING );
 		if ( ! is_array( $data ) ) {
-			$this->fail_request( 'response_invalid', 'GitHub returned an invalid repository response.', 422 );
+			$this->fail_request( 'response_invalid' );
 		}
 
 		if ( $expect_list && ( ! array_is_list( $data ) || '[' !== substr( ltrim( $body ), 0, 1 ) ) ) {
-			$this->fail_request( 'response_invalid', 'GitHub returned an invalid repository list.', 422 );
+			$this->fail_request( 'response_invalid' );
 		}
 
 		return $data;
@@ -665,8 +653,8 @@ class RepositoryBrowser {
 			default => RepositoryBrowseResult::PROVIDER,
 		};
 
-		if ( null !== $exception && class_exists( \RAN\RepositoryProvider\ProviderFailure::class ) ) {
-			$failure = \RAN\RepositoryProvider\ProviderFailure::carried( $exception );
+		if ( null !== $exception ) {
+			$failure = ProviderFailure::carried( $exception );
 			if ( null !== $failure ) {
 				$reason = match ( $failure->reason ) {
 					'rate_limited', 'rate_limited_secondary' => RepositoryBrowseResult::RATE_LIMIT,
@@ -685,11 +673,8 @@ class RepositoryBrowser {
 		$this->assert_operation?->__invoke();
 		try {
 			$credential = $this->credentials->credential_material( $credential_id );
-		} catch ( \Throwable $exception ) {
-			if ( CoreContractBridge::supports_failure_carrier() ) {
-				$this->fail_request( 'credential_store_unavailable', 'The saved GitHub credential could not be read.', 503 );
-			}
-			throw $exception;
+		} catch ( \Throwable ) {
+			$this->fail_request( 'credential_store_unavailable' );
 		}
 		$this->assert_operation?->__invoke();
 		return $credential;
@@ -715,15 +700,12 @@ class RepositoryBrowser {
 				&& 1 === preg_match( '/\A[0-9a-f]{40}\z/iD', $branches[0]->commit->sha ) ) );
 	}
 
-	/** Throw the optional request carrier while preserving an older host's exception. */
-	private function fail_request( string $reason, string $message, int $legacy_code, ?int $http_status = null, #[\SensitiveParameter] mixed $response = null, ?string $expires_at = null, #[\SensitiveParameter] ?string $source_code = null ): never {
-		$retry   = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_retry_after( $response ) : null;
-		$reset   = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_reset_at( $response ) : null;
-		$failure = CoreContractBridge::request_failed( $reason, $http_status, $retry, $reset, $expires_at, $source_code );
-		if ( null !== $failure ) {
-			throw $failure;
-		}
-		throw new RuntimeException( $message, $legacy_code );
+	private function fail_request( string $reason, ?int $http_status = null, #[\SensitiveParameter] mixed $response = null, ?string $expires_at = null, #[\SensitiveParameter] ?string $source_code = null ): never {
+		$retry = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_retry_after( $response ) : null;
+		$reset = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_reset_at( $response ) : null;
+		throw new ProviderRequestFailed(
+			new ProviderFailure( $reason, $http_status, $retry, $reset, $expires_at, $source_code )
+		);
 	}
 
 	/** @param 'invalid'|'unavailable'|'rate_limited'|'invalid_response' $factory */
@@ -731,7 +713,9 @@ class RepositoryBrowser {
 		$retry = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_retry_after( $response ) : null;
 		$reset = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_reset_at( $response ) : null;
 
-		return CoreContractBridge::credential_validation_failure( $factory, $reason, $http_status, $retry, $reset, $expires_at, $source_code );
+		return CredentialValidationResult::$factory(
+			new ProviderFailure( $reason, $http_status, $retry, $reset, $expires_at, $source_code )
+		);
 	}
 
 	public static function is_rate_limited_response( mixed $response, int $status ): bool {
@@ -775,7 +759,7 @@ class RepositoryBrowser {
 			: '';
 
 		if ( '' === $token ) {
-			$this->fail_request( null === $credential ? 'credential_missing' : 'credential_format_invalid', 'The selected GitHub credential is not available.', 400 );
+			$this->fail_request( null === $credential ? 'credential_missing' : 'credential_format_invalid' );
 		}
 
 		$headers['Authorization'] = 'Bearer ' . $token;

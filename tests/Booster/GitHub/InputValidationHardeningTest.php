@@ -123,7 +123,7 @@ final class InputValidationHardeningTest extends TestCase {
 		foreach ( array( './repo', '../repo', 'octocat/.', 'octocat/..', "octocat\n/repo", "octocat/repo\n" ) as $invalid_repository ) {
 			$client_error = null;
 			try {
-				$client->assess_setup( '101', $invalid_repository, 'token-value' );
+				$client->check( '101', $invalid_repository, 'https://site.example/hook', 'token-value' );
 			} catch ( RuntimeException $exception ) {
 				$client_error = $exception;
 			}
