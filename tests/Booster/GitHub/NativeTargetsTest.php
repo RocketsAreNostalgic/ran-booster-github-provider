@@ -75,7 +75,7 @@ final class NativeTargetsTest extends TestCase {
 
 		self::assertSame( $compatible, $status->active );
 		if ( ! $compatible ) {
-			self::assertSame( 'github_updater_status_unavailable', $status->failure_code );
+			self::assertSame( 'github_updater_status_incompatible', $status->failure_code );
 			self::assertSame( '', $status->offered_version );
 			return;
 		}
@@ -235,7 +235,7 @@ final class NativeTargetsTest extends TestCase {
 			);
 
 			self::assertFalse( $target->status()->active );
-			self::assertSame( 'github_updater_status_unavailable', $target->status()->failure_code );
+			self::assertSame( 'github_updater_status_incompatible', $target->status()->failure_code );
 		}
 	}
 
@@ -278,7 +278,17 @@ final class NativeTargetsTest extends TestCase {
 	/** @return iterable<string, array{string, string}> */
 	public static function rejected_candidate_validation_codes(): iterable {
 		yield 'digest missing' => array( 'digest_missing', 'digest_missing' );
-		yield 'unknown code stays generic incompatible' => array( 'future_validation_code', 'github_updater_release_incompatible' );
+		yield 'archive unreadable' => array( 'archive_unreadable', 'package_archive_unreadable' );
+		yield 'archive entry unreadable' => array( 'archive_entry_unreadable', 'package_archive_entry_unreadable' );
+		yield 'archive header unreadable' => array( 'archive_header_unreadable', 'package_archive_header_unreadable' );
+		yield 'archive path unsafe' => array( 'archive_path_unsafe', 'package_archive_path_unsafe' );
+		yield 'archive file identity mismatch' => array( 'archive_file_identity_mismatch', 'package_archive_file_identity_mismatch' );
+		yield 'archive target policy invalid' => array( 'archive_target_policy_invalid', 'package_archive_target_policy_invalid' );
+		yield 'archive root mismatch' => array( 'archive_root_mismatch', 'package_archive_root_invalid' );
+		yield 'archive root not single' => array( 'archive_root_not_single', 'package_archive_root_invalid' );
+		yield 'archive changed before extraction' => array( 'archive_changed_before_extraction', 'archive_changed_before_extraction' );
+		yield 'candidate not newer stays generic incompatible' => array( 'candidate_not_newer', 'github_updater_release_incompatible' );
+		yield 'unknown code maps to distinct unknown code' => array( 'future_validation_code', 'github_updater_candidate_unknown' );
 	}
 
 	#[DataProvider( 'rejected_candidate_validation_codes' )]
@@ -433,13 +443,16 @@ final class NativeTargetsTest extends TestCase {
 		$status = $target->status();
 
 		self::assertFalse( $status->active );
-		self::assertSame( 'github_updater_status_unavailable', $status->failure_code );
+		self::assertSame( 'github_updater_status_incompatible', $status->failure_code );
 		self::assertSame( '', $status->offered_version );
 		self::assertSame( '', $status->candidate_code );
 	}
 
 	public function test_registration_rejects_missing_registrar_and_updater_methods(): void {
-		self::assertFalse( $this->target( null )->register() );
+		$missing_registrar = $this->target( null );
+		self::assertFalse( $missing_registrar->register() );
+		self::assertSame( 'github_updater_registrar_incompatible', $missing_registrar->status()->failure_code );
+
 		$registrar = new class() {
 			public function plugin( mixed ...$arguments ): object {
 				TestCase::assertCount( 7, $arguments );
@@ -448,7 +461,256 @@ final class NativeTargetsTest extends TestCase {
 		};
 		$target    = $this->target( null, $registrar );
 		self::assertFalse( $target->register() );
+		self::assertSame( 'github_updater_handle_incompatible', $target->status()->failure_code );
 		self::assertFalse( $target->register() );
+		self::assertSame( 'github_updater_handle_incompatible', $target->status()->failure_code );
+	}
+
+	public function test_register_failures_record_distinct_codes_without_leaking_exception_text(): void {
+		$throwing_registrar = new class() {
+			public function plugin( mixed ...$arguments ): object {
+				unset( $arguments );
+				throw new \RuntimeException( 'secret-token-registrar-error' );
+			}
+		};
+		$target             = $this->target( null, $throwing_registrar );
+		self::assertFalse( $target->register() );
+		self::assertFalse( $target->status()->active );
+		self::assertSame( 'github_updater_registration_failed', $target->status()->failure_code );
+
+		$non_object_registrar = new class() {
+			public function plugin( mixed ...$arguments ): mixed {
+				unset( $arguments );
+				return null;
+			}
+		};
+		$target               = $this->target( null, $non_object_registrar );
+		self::assertFalse( $target->register() );
+		self::assertSame( 'github_updater_handle_incompatible', $target->status()->failure_code );
+
+		$declined_handle = new class() {
+			public bool $allow = false;
+
+			public function register(): bool {
+				return $this->allow;
+			}
+
+			/** @return array<string, mixed> */
+			public function status(): array {
+				return array(
+					'state'                => 'queued',
+					'declaration_accepted' => true,
+					'hooks_registered'     => false,
+					'code'                 => 'target_queued',
+					'native'               => null,
+				);
+			}
+		};
+		$target          = $this->target(
+			null,
+			new class( $declined_handle ) {
+				public function __construct( private object $handle ) {
+				}
+
+				public function plugin( mixed ...$arguments ): object {
+					unset( $arguments );
+					return $this->handle;
+				}
+			}
+		);
+		self::assertFalse( $target->register() );
+		self::assertSame( 'github_updater_registration_declined', $target->status()->failure_code );
+
+		$declined_handle->allow = true;
+		self::assertTrue( $target->register() );
+		self::assertSame( '', $target->status()->failure_code );
+
+		$throwing_handle = new class() {
+			public function register(): bool {
+				throw new \RuntimeException( 'secret-token-handle-error' );
+			}
+		};
+		$target          = $this->target(
+			null,
+			new class( $throwing_handle ) {
+				public function __construct( private object $handle ) {
+				}
+
+				public function plugin( mixed ...$arguments ): object {
+					unset( $arguments );
+					return $this->handle;
+				}
+			}
+		);
+		self::assertFalse( $target->register() );
+		self::assertSame( 'github_updater_registration_failed', $target->status()->failure_code );
+	}
+
+	public function test_refresh_failures_surface_distinct_codes_and_clear_on_success(): void {
+		$unregistered = $this->target( null );
+		self::assertFalse( $unregistered->refresh() );
+		self::assertSame( 'github_updater_not_registered', $unregistered->status()->failure_code );
+
+		$no_refresh_handle = $this->native_handle( array() );
+		$target            = $this->target(
+			null,
+			new class( $no_refresh_handle ) {
+				public function __construct( private object $handle ) {
+				}
+
+				public function plugin( mixed ...$arguments ): object {
+					unset( $arguments );
+					return $this->handle;
+				}
+			}
+		);
+		self::assertTrue( $target->register() );
+		self::assertFalse( $target->refresh() );
+		self::assertSame( 'github_updater_refresh_unsupported', $target->status()->failure_code );
+
+		$refresh_handle = new class() {
+			public string $mode = 'decline';
+
+			public function register(): bool {
+				return true;
+			}
+
+			public function refresh(): bool {
+				if ( 'throw' === $this->mode ) {
+					throw new \RuntimeException( 'secret-refresh-error' );
+				}
+				return 'ok' === $this->mode;
+			}
+
+			/** @return array<string, mixed> */
+			public function status(): array {
+				return array(
+					'state'                => 'active',
+					'declaration_accepted' => true,
+					'hooks_registered'     => true,
+					'code'                 => 'target_active',
+					'native'               => array(
+						'candidate_header_version'  => null,
+						'candidate_tag'             => null,
+						'candidate_validation_code' => null,
+						'candidate_version'         => null,
+						'failure_code'              => null,
+						'installed_version'         => '1.0.0',
+						'last_check'                => 1_700_000_000,
+						'last_native_outcome'       => null,
+						'offered_release_identity'  => null,
+						'offered_version'           => null,
+						'relationship'              => null,
+					),
+				);
+			}
+		};
+		$target         = $this->target(
+			null,
+			new class( $refresh_handle ) {
+				public function __construct( private object $handle ) {
+				}
+
+				public function plugin( mixed ...$arguments ): object {
+					unset( $arguments );
+					return $this->handle;
+				}
+			}
+		);
+		self::assertTrue( $target->register() );
+		self::assertFalse( $target->refresh() );
+		self::assertTrue( $target->status()->active );
+		self::assertSame( 'github_updater_refresh_declined', $target->status()->failure_code );
+
+		$refresh_handle->mode = 'throw';
+		self::assertFalse( $target->refresh() );
+		self::assertSame( 'github_updater_refresh_failed', $target->status()->failure_code );
+
+		$refresh_handle->mode = 'ok';
+		self::assertTrue( $target->refresh() );
+		self::assertSame( '', $target->status()->failure_code );
+	}
+
+	public function test_status_distinguishes_throwing_status_from_incompatible_shape_and_projects_next_check(): void {
+		$throwing_status = new class() {
+			public function register(): bool {
+				return true;
+			}
+
+			/** @return array<string, mixed> */
+			public function status(): array {
+				throw new \RuntimeException( 'secret-status-error' );
+			}
+		};
+		$target          = $this->target(
+			null,
+			new class( $throwing_status ) {
+				public function __construct( private object $handle ) {
+				}
+
+				public function plugin( mixed ...$arguments ): object {
+					unset( $arguments );
+					return $this->handle;
+				}
+			}
+		);
+		self::assertTrue( $target->register() );
+		self::assertFalse( $target->status()->active );
+		self::assertSame( 'github_updater_status_unavailable', $target->status()->failure_code );
+
+		$with_next_check = $this->native_handle( array( 'next_check' => 1_700_003_600 ) );
+		$target          = $this->target(
+			null,
+			new class( $with_next_check ) {
+				public function __construct( private object $handle ) {
+				}
+
+				public function plugin( mixed ...$arguments ): object {
+					unset( $arguments );
+					return $this->handle;
+				}
+			}
+		);
+		self::assertTrue( $target->register() );
+		$status = $target->status();
+		self::assertTrue( $status->active );
+		self::assertSame( 1_700_003_600, $status->next_check );
+
+		foreach ( array( 0, -1, '1700003600', false ) as $invalid_next_check ) {
+			$invalid_handle = $this->native_handle( array( 'next_check' => $invalid_next_check ) );
+			$target         = $this->target(
+				null,
+				new class( $invalid_handle ) {
+					public function __construct( private object $handle ) {
+					}
+
+					public function plugin( mixed ...$arguments ): object {
+						unset( $arguments );
+						return $this->handle;
+					}
+				}
+			);
+			self::assertTrue( $target->register() );
+			self::assertFalse( $target->status()->active );
+			self::assertSame( 'github_updater_status_incompatible', $target->status()->failure_code );
+		}
+
+		$swapped_key = $this->native_handle( array( 'next_check' => 1_700_003_600 ), 'last_check' );
+		$target      = $this->target(
+			null,
+			new class( $swapped_key ) {
+				public function __construct( private object $handle ) {
+				}
+
+				public function plugin( mixed ...$arguments ): object {
+					unset( $arguments );
+					return $this->handle;
+				}
+			}
+		);
+		self::assertTrue( $target->register() );
+		self::assertFalse( $target->status()->active );
+		self::assertSame( 'github_updater_status_incompatible', $target->status()->failure_code );
 	}
 
 	/** @param array<string, mixed> $patch */

@@ -562,6 +562,9 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			if ( $this->failure( $result, 'inspect', 'filesystem_unsupported' ) ) {
 				$this->filesystem_unsupported( 'inspection' );
 			}
+			if ( $this->failure( $result, 'inspect', 'repository_identity_changed' ) ) {
+				$this->repository_identity_changed( 'inspection' );
+			}
 			if ( $this->failure( $result, 'inspect', 'invalid_release' ) ) {
 				throw RepositoryReleaseInspectionRejected::invalid_release();
 			}
@@ -583,9 +586,15 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				|| ! hash_equals( $channel, $facts['channel'] ?? '' )
 				|| ! hash_equals( $this->expected_update_uri( $repository ), $facts['canonical_update_uri'] ?? '' )
 				|| ! hash_equals( $repository->locator, $facts['repository_locator'] ?? '' )
-				|| ! hash_equals( (string) $repository->provider_repository_id, $facts['repository_identity'] ?? '' )
 				|| ( null !== $maximum_artifact_bytes && ( $facts['maximum_artifact_bytes'] ?? null ) !== $maximum_artifact_bytes ) ) {
 				throw new RuntimeException();
+			}
+			$actual_repository_id = $facts['repository_identity'] ?? null;
+			if ( ! is_string( $actual_repository_id ) || ! $this->bounded_opaque_value( $actual_repository_id, 191 ) ) {
+				throw new RuntimeException();
+			}
+			if ( ! hash_equals( (string) $repository->provider_repository_id, $actual_repository_id ) ) {
+				$this->repository_identity_changed( 'inspection' );
 			}
 			[ $artifact_identity, $artifact_sha256 ] = $this->artifact_evidence( $facts );
 			return new RepositoryReleaseInspection(
@@ -599,6 +608,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				$artifact_identity,
 				$artifact_sha256
 			);
+		} catch ( RepositoryReleaseReadUnavailable $failure ) {
+			throw $failure;
 		} catch ( \Throwable ) {
 			throw new RuntimeException( 'GitHub returned invalid release inspection evidence.', 502 );
 		}
@@ -651,6 +662,9 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			if ( $this->failure( $result, 'acquire', 'filesystem_unsupported' ) ) {
 				$this->filesystem_unsupported( 'acquisition' );
 			}
+			if ( $this->failure( $result, 'acquire', 'repository_identity_changed' ) ) {
+				$this->repository_identity_changed( 'acquisition' );
+			}
 			if ( $this->failure( $result, 'acquire', 'invalid_release' )
 				|| $this->failure( $result, 'acquire', 'package_incompatible' )
 				|| $this->failure( $result, 'acquire', 'release_unavailable' )
@@ -669,9 +683,15 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				|| ! hash_equals( $channel, $facts['channel'] ?? '' )
 				|| ! hash_equals( $this->expected_update_uri( $repository ), $facts['canonical_update_uri'] ?? '' )
 				|| ! hash_equals( $repository->locator, $facts['repository_locator'] ?? '' )
-				|| ! hash_equals( (string) $repository->provider_repository_id, $facts['repository_identity'] ?? '' )
 				|| ( null !== $maximum_artifact_bytes && ( $facts['maximum_artifact_bytes'] ?? null ) !== $maximum_artifact_bytes ) ) {
 				throw new RuntimeException();
+			}
+			$actual_repository_id = $facts['repository_identity'] ?? null;
+			if ( ! is_string( $actual_repository_id ) || ! $this->bounded_opaque_value( $actual_repository_id, 191 ) ) {
+				throw new RuntimeException();
+			}
+			if ( ! hash_equals( (string) $repository->provider_repository_id, $actual_repository_id ) ) {
+				$this->repository_identity_changed( 'acquisition' );
 			}
 
 			return new GitHubReleaseArtifact(
@@ -684,7 +704,7 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				$facts['maximum_artifact_bytes'],
 				$facts['artifact_sha256']
 			);
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $failure ) {
 			try {
 				$artifact       = $result['value']['artifact'];
 				$cleanup_failed = ! is_callable( array( $artifact, 'discard' ) ) || ! $artifact->discard();
@@ -693,6 +713,9 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			}
 			if ( $cleanup_failed ) {
 				throw RepositoryReleaseAcquisitionRejected::cleanup_failed();
+			}
+			if ( $failure instanceof RepositoryReleaseReadUnavailable ) {
+				throw $failure;
 			}
 			throw new RuntimeException( 'GitHub returned invalid release acquisition evidence.', 502 );
 		}
@@ -962,6 +985,20 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			501,
 			null,
 			new ProviderFailure( 'site_filesystem_unsupported' )
+		);
+	}
+
+	/**
+	 * Report a live repository identity mismatch without collapsing it into malformed evidence.
+	 *
+	 * @param 'inspection'|'acquisition' $operation
+	 */
+	private function repository_identity_changed( string $operation ): never {
+		throw new RepositoryReleaseReadUnavailable(
+			'The GitHub repository identity changed during release ' . $operation . '.',
+			409,
+			null,
+			new ProviderFailure( 'repository_identity_changed' )
 		);
 	}
 

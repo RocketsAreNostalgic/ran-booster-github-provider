@@ -643,6 +643,181 @@ final class PublicReleaseResultMappingTest extends TestCase {
 		self::assertSame( 0, $source->acquire_calls );
 	}
 
+	public function test_inspection_and_acquisition_report_repository_identity_mismatch_as_typed_failure(): void {
+		$repository = new RepositoryReference( 'owner/example', '123456789', false, null );
+		$mismatched = array_replace( $this->facts(), array( 'repository_identity' => '987654321' ) );
+		$path       = $this->archive();
+		$artifact   = new PublicReleaseArtifactFixture( $path );
+		$source     = new PublicReleaseSourceFixture(
+			$this->listing(),
+			$this->envelope( true, 'release_inspected', $mismatched, 'complete' ),
+			$this->envelope(
+				true,
+				'release_acquired',
+				array(
+					'inspection' => $mismatched,
+					'artifact'   => $artifact,
+				),
+				'retained'
+			)
+		);
+		$provider   = $this->provider( $source );
+
+		try {
+			$provider->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'Repository identity mismatch must fail inspection with a typed failure.' );
+		} catch ( RepositoryReleaseReadUnavailable $failure ) {
+			self::assertSame( 409, $failure->getCode() );
+			self::assertStringNotContainsString( '987654321', $failure->getMessage() );
+			self::assertStringNotContainsString( '123456789', $failure->getMessage() );
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'repository_identity_changed', $carried->reason );
+			self::assertNull( $carried->http_status );
+			self::assertNull( $carried->retry_after );
+			self::assertNull( $carried->source_code );
+		}
+
+		try {
+			try {
+				$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' );
+				self::fail( 'Repository identity mismatch must fail acquisition with a typed failure.' );
+			} catch ( RepositoryReleaseReadUnavailable $failure ) {
+				self::assertSame( 409, $failure->getCode() );
+				self::assertStringNotContainsString( '987654321', $failure->getMessage() );
+				self::assertStringNotContainsString( '123456789', $failure->getMessage() );
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried );
+				self::assertSame( 'repository_identity_changed', $carried->reason );
+				self::assertNull( $carried->http_status );
+				self::assertNull( $carried->retry_after );
+				self::assertNull( $carried->source_code );
+			}
+			self::assertSame( 1, $artifact->discard_calls );
+			self::assertFileDoesNotExist( $path );
+		} finally {
+			if ( is_file( $path ) ) {
+				unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Exact temporary structural-artifact fixture fallback cleanup.
+			}
+		}
+
+		$cleanup_path     = $this->archive();
+		$cleanup_artifact = new PublicReleaseArtifactFixture( $cleanup_path, true );
+		$cleanup_provider = $this->provider(
+			new PublicReleaseSourceFixture(
+				$this->listing(),
+				array(),
+				$this->envelope(
+					true,
+					'release_acquired',
+					array(
+						'inspection' => $mismatched,
+						'artifact'   => $cleanup_artifact,
+					),
+					'retained'
+				)
+			)
+		);
+		try {
+			try {
+				$cleanup_provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' );
+				self::fail( 'A failed discard during identity mismatch must remain a cleanup failure.' );
+			} catch ( RepositoryReleaseAcquisitionRejected $failure ) {
+				self::assertSame( RepositoryReleaseAcquisitionRejected::CLEANUP_FAILED, $failure->reason );
+			}
+			self::assertSame( 1, $cleanup_artifact->discard_calls );
+		} finally {
+			if ( is_file( $cleanup_path ) ) {
+				unlink( $cleanup_path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Exact temporary structural-artifact fixture fallback cleanup.
+			}
+		}
+	}
+
+	public function test_source_repository_identity_changed_failure_envelope_maps_to_typed_failure(): void {
+		$repository = new RepositoryReference( 'owner/example', '123456789', false, null );
+		$envelope   = $this->envelope( false, 'repository_identity_changed', null, 'complete' );
+		$provider   = $this->provider( new PublicReleaseSourceFixture( $this->listing(), $envelope, $envelope ) );
+
+		foreach ( array( 'inspect', 'acquire' ) as $operation ) {
+			try {
+				if ( 'inspect' === $operation ) {
+					$provider->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+				} else {
+					$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' );
+				}
+				self::fail( 'repository_identity_changed envelope must throw for ' . $operation . '.' );
+			} catch ( RepositoryReleaseReadUnavailable $failure ) {
+				self::assertSame( 409, $failure->getCode(), $operation );
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried );
+				self::assertSame( 'repository_identity_changed', $carried->reason, $operation );
+			}
+		}
+	}
+
+	/** @return iterable<string, array{array<string, mixed>, ?string}> */
+	public static function malformed_repository_identity_facts(): iterable {
+		yield 'missing repository_identity' => array( array(), 'repository_identity' );
+		yield 'null repository_identity' => array( array( 'repository_identity' => null ), null );
+		yield 'empty repository_identity' => array( array( 'repository_identity' => '' ), null );
+		yield 'non-string repository_identity' => array( array( 'repository_identity' => 987654321 ), null );
+		yield 'control byte repository_identity' => array( array( 'repository_identity' => "987\x00654" ), null );
+		yield 'oversized repository_identity' => array( array( 'repository_identity' => str_repeat( '9', 192 ) ), null );
+	}
+
+	/** @param array<string, mixed> $override */
+	#[DataProvider( 'malformed_repository_identity_facts' )]
+	public function test_malformed_repository_identity_stays_invalid_evidence_not_identity_mismatch( array $override, ?string $unset_key ): void {
+		$repository = new RepositoryReference( 'owner/example', '123456789', false, null );
+		$facts      = array_replace( $this->facts(), $override );
+		if ( null !== $unset_key ) {
+			unset( $facts[ $unset_key ] );
+		}
+		$path     = $this->archive();
+		$artifact = new PublicReleaseArtifactFixture( $path );
+		$provider = $this->provider(
+			new PublicReleaseSourceFixture(
+				$this->listing(),
+				$this->envelope( true, 'release_inspected', $facts, 'complete' ),
+				$this->envelope(
+					true,
+					'release_acquired',
+					array(
+						'inspection' => $facts,
+						'artifact'   => $artifact,
+					),
+					'retained'
+				)
+			)
+		);
+
+		try {
+			$provider->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'Malformed repository_identity must fail inspection closed.' );
+		} catch ( \RuntimeException $failure ) {
+			self::assertNotInstanceOf( RepositoryReleaseReadUnavailable::class, $failure );
+			self::assertSame( 502, $failure->getCode() );
+			self::assertSame( 'GitHub returned invalid release inspection evidence.', $failure->getMessage() );
+		}
+
+		try {
+			try {
+				$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' );
+				self::fail( 'Malformed repository_identity must fail acquisition closed.' );
+			} catch ( \RuntimeException $failure ) {
+				self::assertNotInstanceOf( RepositoryReleaseReadUnavailable::class, $failure );
+				self::assertSame( 502, $failure->getCode() );
+				self::assertSame( 'GitHub returned invalid release acquisition evidence.', $failure->getMessage() );
+			}
+			self::assertSame( 1, $artifact->discard_calls );
+			self::assertFileDoesNotExist( $path );
+		} finally {
+			if ( is_file( $path ) ) {
+				unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Exact temporary structural-artifact fixture fallback cleanup.
+			}
+		}
+	}
+
 	private function provider( PublicReleaseSourceFixture $source ): GitHubProvider {
 		return GitHubProvider::create( new RepositoryResolverSecretsStub(), new EmptyAuthenticatedWebhookDeliveryEvidenceReader(), new PublicReleaseRegistrarFixture( $source ) ); }
 	/**
