@@ -763,6 +763,20 @@ final class PublicReleaseResultMappingTest extends TestCase {
 		yield 'non-string repository_identity' => array( array( 'repository_identity' => 987654321 ), null );
 		yield 'control byte repository_identity' => array( array( 'repository_identity' => "987\x00654" ), null );
 		yield 'oversized repository_identity' => array( array( 'repository_identity' => str_repeat( '9', 192 ) ), null );
+		yield 'mismatched repository_identity with malformed artifact_sha256' => array(
+			array(
+				'repository_identity' => '987654321',
+				'artifact_sha256'     => 'not-a-sha256',
+			),
+			null,
+		);
+		yield 'mismatched repository_identity with malformed version' => array(
+			array(
+				'repository_identity' => '987654321',
+				'version'             => '',
+			),
+			null,
+		);
 	}
 
 	/** @param array<string, mixed> $override */

@@ -14,9 +14,11 @@ use RAN\Deployment\PreparedArtifact;
 use RAN\Deployment\ReleaseArtifactCustodian;
 use RAN\RepositoryProvider\AuthenticatedWebhookDeliveryEvidence;
 use RAN\RepositoryProvider\AuthenticatedWebhookDeliveryEvidenceReader;
+use RAN\RepositoryProvider\ProviderFailure;
 use RAN\RepositoryProvider\RepositoryReference;
 use RAN\RepositoryProvider\RepositoryReleaseAcquirer;
 use RAN\RepositoryProvider\RepositoryReleaseAcquisitionRejected;
+use RAN\RepositoryProvider\RepositoryReleaseReadUnavailable;
 use RuntimeException;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\NeutralReleaseUpdaterFixtures;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\RepositoryResolverSecretsStub;
@@ -129,7 +131,7 @@ final class ReleaseAcquisitionTest extends TestCase {
 		$fingerprint = $this->fingerprint( $provider, $repository );
 		NeutralReleaseUpdaterFixtures::queue(
 			array_merge(
-				array_slice( NeutralReleaseUpdaterFixtures::proof(), 0, 4 ),
+				array_slice( NeutralReleaseUpdaterFixtures::proof(), 0, 3 ),
 				array( NeutralReleaseUpdaterFixtures::response( 500, array( 'message' => 'upstream-secret-message' ) ) )
 			)
 		);
@@ -140,6 +142,35 @@ final class ReleaseAcquisitionTest extends TestCase {
 		} catch ( RuntimeException $exception ) {
 			self::assertSame( 'GitHub could not acquire the selected release.', $exception->getMessage() );
 		}
+		foreach ( $GLOBALS['ran_booster_release_temp_paths'] as $path ) {
+			self::assertFileDoesNotExist( $path );
+		}
+	}
+
+	public function test_live_repository_identity_mismatch_surfaces_typed_failure_through_real_updater(): void {
+		$provider    = $this->provider( new RepositoryResolverSecretsStub() );
+		$repository  = new RepositoryReference( 'owner/example', '123456789', false, null );
+		$fingerprint = $this->fingerprint( $provider, $repository );
+		NeutralReleaseUpdaterFixtures::queue(
+			array( NeutralReleaseUpdaterFixtures::response( 200, array( 'id' => 987654321 ) ) )
+		);
+
+		try {
+			$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
+			self::fail( 'A live repository identity mismatch must fail acquisition.' );
+		} catch ( RuntimeException $failure ) {
+			self::assertInstanceOf( RepositoryReleaseReadUnavailable::class, $failure );
+			self::assertSame( 409, $failure->getCode() );
+			self::assertStringNotContainsString( '987654321', $failure->getMessage() );
+			self::assertStringNotContainsString( '123456789', $failure->getMessage() );
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'repository_identity_changed', $carried->reason );
+			self::assertNull( $carried->http_status );
+			self::assertNull( $carried->retry_after );
+			self::assertNull( $carried->source_code );
+		}
+
 		foreach ( $GLOBALS['ran_booster_release_temp_paths'] as $path ) {
 			self::assertFileDoesNotExist( $path );
 		}

@@ -593,11 +593,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			if ( ! is_string( $actual_repository_id ) || ! $this->bounded_opaque_value( $actual_repository_id, 191 ) ) {
 				throw new RuntimeException();
 			}
-			if ( ! hash_equals( (string) $repository->provider_repository_id, $actual_repository_id ) ) {
-				$this->repository_identity_changed( 'inspection' );
-			}
 			[ $artifact_identity, $artifact_sha256 ] = $this->artifact_evidence( $facts );
-			return new RepositoryReleaseInspection(
+			$inspection                              = new RepositoryReleaseInspection(
 				$facts['release_identity'],
 				$facts['tag'],
 				$facts['version'],
@@ -608,6 +605,10 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				$artifact_identity,
 				$artifact_sha256
 			);
+			if ( ! hash_equals( (string) $repository->provider_repository_id, $actual_repository_id ) ) {
+				$this->repository_identity_changed( 'inspection' );
+			}
+			return $inspection;
 		} catch ( RepositoryReleaseReadUnavailable $failure ) {
 			throw $failure;
 		} catch ( \Throwable ) {
@@ -687,7 +688,23 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				throw new RuntimeException();
 			}
 			$actual_repository_id = $facts['repository_identity'] ?? null;
-			if ( ! is_string( $actual_repository_id ) || ! $this->bounded_opaque_value( $actual_repository_id, 191 ) ) {
+			if ( ! is_string( $actual_repository_id ) || ! $this->bounded_opaque_value( $actual_repository_id, 191 )
+				|| ! is_string( $facts['version'] ?? null )
+				|| 1 !== preg_match( '/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/D', $facts['version'] )
+				|| ! is_string( $facts['commit_identity'] ?? null )
+				|| ! $this->bounded_opaque_value( $facts['commit_identity'], 191 )
+				|| ! is_string( $facts['package_root'] ?? null )
+				|| 1 !== preg_match( '/\A[A-Za-z0-9][A-Za-z0-9._-]{0,190}\z/D', $facts['package_root'] )
+				|| ! is_string( $facts['main_file'] ?? null )
+				|| 1 !== preg_match( '/\A[A-Za-z0-9][A-Za-z0-9._-]{0,190}\z/D', $facts['main_file'] )
+				|| ! is_int( $facts['artifact_size'] ?? null )
+				|| ! is_int( $facts['maximum_artifact_bytes'] ?? null )
+				|| $facts['artifact_size'] < 1
+				|| $facts['maximum_artifact_bytes'] < $facts['artifact_size']
+				|| ! is_string( $facts['artifact_sha256'] ?? null )
+				|| 1 !== preg_match( '/\A[a-f0-9]{64}\z/D', $facts['artifact_sha256'] )
+				|| ! method_exists( $result['value']['artifact'], 'inspect' )
+				|| ! method_exists( $result['value']['artifact'], 'discard' ) ) {
 				throw new RuntimeException();
 			}
 			if ( ! hash_equals( (string) $repository->provider_repository_id, $actual_repository_id ) ) {
@@ -956,6 +973,7 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			'archive_path_duplicate' => 'package_archive_path_duplicate',
 			'archive_root_not_single' => 'package_archive_root_invalid',
 			'no_package_header', 'header_name_missing' => 'package_header_missing',
+			'package_type_mismatch' => 'package_type_mismatch',
 			'header_plugin_ambiguous', 'header_duplicate' => 'package_header_ambiguous',
 			'header_invalid' => 'package_header_invalid',
 			'header_update_uri_missing' => 'package_update_uri_missing',
