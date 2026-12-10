@@ -176,6 +176,32 @@ final class ReleaseAcquisitionTest extends TestCase {
 		}
 	}
 
+	public function test_package_type_mismatch_rejects_acquisition_and_cleans_temporary_archive(): void {
+		$provider    = $this->provider( new RepositoryResolverSecretsStub() );
+		$repository  = new RepositoryReference( 'owner/example', '123456789', false, null );
+		$fingerprint = 'v2:' . str_repeat( 'b', 64 );
+
+		foreach ( array(
+			array( 'plugin', 'theme' ),
+			array( 'theme', 'plugin' ),
+		) as list( $requested_type, $archive_type ) ) {
+			NeutralReleaseUpdaterFixtures::reset();
+			NeutralReleaseUpdaterFixtures::queue( NeutralReleaseUpdaterFixtures::proof( $archive_type ) );
+
+			try {
+				$provider->acquire_release( $requested_type, $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
+				self::fail( 'Acquiring a ' . $archive_type . ' archive as ' . $requested_type . ' must reject.' );
+			} catch ( RepositoryReleaseAcquisitionRejected $exception ) {
+				self::assertSame( RepositoryReleaseAcquisitionRejected::INVALID_RELEASE, $exception->reason );
+			}
+
+			self::assertNotEmpty( $GLOBALS['ran_booster_release_temp_paths'] );
+			foreach ( $GLOBALS['ran_booster_release_temp_paths'] as $path ) {
+				self::assertFileDoesNotExist( $path );
+			}
+		}
+	}
+
 	private function fingerprint( GitHubProvider $provider, RepositoryReference $repository ): string {
 		NeutralReleaseUpdaterFixtures::queue( NeutralReleaseUpdaterFixtures::proof() );
 
