@@ -774,6 +774,9 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				$this->repository_identity_changed( 'acquisition' );
 			}
 			if ( $this->failure( $result, 'acquire', 'package_incompatible' ) ) {
+				if ( 'tag_mismatch' === $this->rejection_reason( $rejection ) ) {
+					throw RepositoryReleaseAcquisitionRejected::changed();
+				}
 				$detail = $this->rejection_detail( $rejection );
 				throw RepositoryReleaseAcquisitionRejected::incompatible(
 					$detail,
@@ -1130,12 +1133,7 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		return array( $result, $rejection );
 	}
 
-	/**
-	 * Maps a bounded updater rejection reason to an existing Core reason code.
-	 *
-	 * The updater's free-text detail is deliberately not carried.
-	 */
-	private function rejection_detail( mixed $rejection ): ?string {
+	private function rejection_reason( mixed $rejection ): ?string {
 		if ( ! is_array( $rejection ) || 2 !== count( $rejection ) || ! is_string( $rejection['reason'] ?? null )
 			|| 1 !== preg_match( '/\A[a-z][a-z0-9_]{0,63}\z/D', $rejection['reason'] )
 			|| ! array_key_exists( 'detail', $rejection )
@@ -1143,7 +1141,21 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			return null;
 		}
 
-		return match ( $rejection['reason'] ) {
+		return $rejection['reason'];
+	}
+
+	/**
+	 * Maps a bounded updater rejection reason to an existing Core reason code.
+	 *
+	 * The updater's free-text detail is deliberately not carried.
+	 */
+	private function rejection_detail( mixed $rejection ): ?string {
+		$reason = $this->rejection_reason( $rejection );
+		if ( null === $reason ) {
+			return null;
+		}
+
+		return match ( $reason ) {
 			'tag_not_version' => 'release_version_invalid',
 			'no_package_zip' => 'package_asset_missing',
 			'multiple_package_zips' => 'package_asset_ambiguous',

@@ -494,15 +494,16 @@ class RepositoryBrowser {
 				return new RepositoryBranchListResult( $branches, $default_branch, RepositoryBranchListResult::LIMIT );
 			}
 
-			$url = self::PUBLIC_API_BASE
+			$url           = self::PUBLIC_API_BASE
 				. '/repos/'
 				. $encoded
 				. '/branches?per_page=' . self::BRANCH_PER_PAGE . '&page=' . $page;
+			$has_next_page = null;
 			try {
-				$items = $this->browse_request( $url, $headers, $request, true );
+				$items = $this->browse_request( $url, $headers, $request, true, $has_next_page );
 			} catch ( RuntimeException | InvalidArgumentException $exception ) {
 				$this->assert_operation?->__invoke();
-				if ( array() === $branches ) {
+				if ( 1 === $page ) {
 					throw $exception;
 				}
 
@@ -534,7 +535,7 @@ class RepositoryBrowser {
 				$branches[]   = $name;
 			}
 
-			if ( $item_count < self::BRANCH_PER_PAGE ) {
+			if ( $item_count < self::BRANCH_PER_PAGE || false === $has_next_page ) {
 				return new RepositoryBranchListResult(
 					$branches,
 					$default_branch,
@@ -542,7 +543,7 @@ class RepositoryBrowser {
 				);
 			}
 
-			if ( RepositoryBranchListRequest::MAX_RESULTS <= count( $branches ) ) {
+			if ( true === $has_next_page && RepositoryBranchListRequest::MAX_RESULTS <= count( $branches ) ) {
 				return new RepositoryBranchListResult( $branches, $default_branch, RepositoryBranchListResult::LIMIT );
 			}
 		}
@@ -669,9 +670,10 @@ class RepositoryBrowser {
 
 	/**
 	 * @param array<string, string> $headers
+	 * @param-out ?bool $has_next_page
 	 * @return array<array-key,mixed>
 	 */
-	private function browse_request( string $url, #[\SensitiveParameter] array $headers, RepositoryBrowseRequest|RepositoryBranchListRequest $request, bool $expect_list = false ): array {
+	private function browse_request( string $url, #[\SensitiveParameter] array $headers, RepositoryBrowseRequest|RepositoryBranchListRequest $request, bool $expect_list = false, ?bool &$has_next_page = null ): array {
 		$response = $this->guarded_get(
 			$url,
 			GitHubHttpClient::build_request_args(
@@ -722,7 +724,33 @@ class RepositoryBrowser {
 			$this->fail_request( 'response_invalid' );
 		}
 
+		$has_next_page = $this->link_next_state( $response );
+
 		return $data;
+	}
+
+	/**
+	 * Reports whether a response Link header advertises a next page (`true`),
+	 * is present without `rel="next"` (`false`), or is absent (`null`).
+	 */
+	private function link_next_state( mixed $response ): ?bool {
+		if ( ! is_array( $response ) ) {
+			return null;
+		}
+		$header  = wp_remote_retrieve_header( $response, 'link' );
+		$values  = is_array( $header ) ? $header : array( $header );
+		$present = false;
+		foreach ( $values as $value ) {
+			if ( ! is_string( $value ) || '' === trim( $value ) ) {
+				continue;
+			}
+			$present = true;
+			if ( 1 === preg_match( '/(?:^|,)\s*<[^>\r\n]+>\s*(?:;\s*[^,;\r\n]+)*;\s*rel\s*=\s*(?:"(?:[^"]*\s)?next(?:\s[^"]*)?"|next(?=\s*(?:;|,|$)))/i', $value ) ) {
+				return true;
+			}
+		}
+
+		return $present ? false : null;
 	}
 
 	/** @param list<RepositoryDescriptor> $repositories */

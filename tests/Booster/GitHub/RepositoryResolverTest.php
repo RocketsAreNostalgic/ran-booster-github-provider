@@ -1364,19 +1364,79 @@ final class RepositoryResolverTest extends TestCase {
 		self::assertNull( $exact->partial_reason );
 		self::assertCount( 4, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 
-		// Two full 100-item pages hitting 200 indicates possible continuation -> LIMIT without a third branch call.
+		// Two full 100-item pages where page 2 Link has no rel="next" is complete (not partial), in 3 calls.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response(),
+				$this->response( 200, $make_branches( 1, 100 ) ) + array(
+					'headers' => array(
+						'Link' => '<https://api.github.com/repositories/987654321/branches?per_page=100&page=2>; rel="next", <https://api.github.com/repositories/987654321/branches?per_page=100&page=2>; rel="last"',
+					),
+				),
+				$this->response( 200, $make_branches( 101, 100 ) ) + array(
+					'headers' => array(
+						'Link' => '<https://api.github.com/repositories/987654321/branches?per_page=100&page=1>; rel="prev", <https://api.github.com/repositories/987654321/branches?per_page=100&page=1>; rel="first"',
+					),
+				),
+			)
+		);
+		$complete_two_pages = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+		self::assertCount( 200, $complete_two_pages->branches );
+		self::assertFalse( $complete_two_pages->is_partial() );
+		self::assertNull( $complete_two_pages->partial_reason );
+		self::assertCount( 3, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+
+		// Two full 100-item pages with no Link header followed by an empty page 3 is also complete (not partial).
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
 			array(
 				$this->repository_identity_response(),
 				$this->response( 200, $make_branches( 1, 100 ) ),
 				$this->response( 200, $make_branches( 101, 100 ) ),
+				$this->response( 200, array() ),
 			)
 		);
-		$full_pages = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
-		self::assertCount( 200, $full_pages->branches );
-		self::assertTrue( $full_pages->is_partial() );
-		self::assertSame( RepositoryBranchListResult::LIMIT, $full_pages->partial_reason );
-		self::assertCount( 3, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+		$complete_without_link = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+		self::assertCount( 200, $complete_without_link->branches );
+		self::assertFalse( $complete_without_link->is_partial() );
+		self::assertNull( $complete_without_link->partial_reason );
+		self::assertCount( 4, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+
+		// Two full 100-item pages where page 2 advertises rel="next" marks LIMIT in 3 calls without following Link URL.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response(),
+				$this->response( 200, $make_branches( 1, 100 ) ) + array(
+					'headers' => array(
+						'link' => '<https://untrusted.example/page=2>; rel="next"',
+					),
+				),
+				$this->response( 200, $make_branches( 101, 100 ) ) + array(
+					'headers' => array(
+						'link' => '<https://untrusted.example/page=1>; rel="prev", <https://untrusted.example/page=3>; rel="next"',
+					),
+				),
+			)
+		);
+		$full_pages_with_next = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+		self::assertCount( 200, $full_pages_with_next->branches );
+		self::assertTrue( $full_pages_with_next->is_partial() );
+		self::assertSame( RepositoryBranchListResult::LIMIT, $full_pages_with_next->partial_reason );
+		$requests = \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests();
+		self::assertCount( 3, $requests );
+		self::assertSame( 'https://api.github.com/repos/RocketsAreNostalgic/example-plugin/branches?per_page=100&page=2', $requests[2]['url'] );
+
+		// A 201st unique branch on page 3 without Link headers truncates at 200 with LIMIT.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response(),
+				$this->response( 200, $make_branches( 1, 100 ) ),
+				$this->response( 200, $make_branches( 101, 100 ) ),
+				$this->response( 200, $make_branches( 201, 1 ) ),
+			)
+		);
+		$overflow_page_three = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+		self::assertCount( 200, $overflow_page_three->branches );
+		self::assertSame( RepositoryBranchListResult::LIMIT, $overflow_page_three->partial_reason );
 
 		// A 201st unique branch on a short final page truncates at 200 with LIMIT.
 		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
@@ -1478,6 +1538,19 @@ final class RepositoryResolverTest extends TestCase {
 			self::assertCount( 100, $partial->branches );
 			self::assertSame( $expected_reason, $partial->partial_reason );
 		}
+
+		// Page-2 failure after an all-invalid page 1 returns a partial result instead of rethrowing.
+		$all_invalid_page = array_fill( 0, 100, array( 'name' => 'bad..branch' ) );
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response(),
+				$this->response( 200, $all_invalid_page ),
+				$this->error_response( 429, array() ),
+			)
+		);
+		$all_invalid_partial = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+		self::assertSame( array(), $all_invalid_partial->branches );
+		self::assertSame( RepositoryBranchListResult::RATE_LIMIT, $all_invalid_partial->partial_reason );
 	}
 
 	private function provider( RepositoryResolverSecretsStub $secrets ): GitHubProvider {

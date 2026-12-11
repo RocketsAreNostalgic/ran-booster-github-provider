@@ -284,6 +284,27 @@ final class ReleaseAcquisitionTest extends TestCase {
 		} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
 			self::assertSame( RepositoryReleaseAcquisitionRejected::INVALID_RELEASE, $rejection->reason );
 		}
+
+		// Retagged mutable release rejects as CHANGED through real updater without downloading an archive.
+		NeutralReleaseUpdaterFixtures::reset();
+		NeutralReleaseUpdaterFixtures::queue(
+			array(
+				NeutralReleaseUpdaterFixtures::response( 200, array( 'id' => 123456789 ) ),
+				NeutralReleaseUpdaterFixtures::response(
+					200,
+					NeutralReleaseUpdaterFixtures::listed_release( tag: 'v1.2.4', id: 42, immutable: false )
+				),
+			)
+		);
+		try {
+			$provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'One-shot acquisition of a retagged mutable release must reject as release_changed.' );
+		} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+			self::assertSame( RepositoryReleaseAcquisitionRejected::CHANGED, $rejection->reason );
+			self::assertNull( $rejection->detail );
+		}
+		self::assertCount( 2, NeutralReleaseUpdaterFixtures::requests() );
+		self::assertSame( array(), $GLOBALS['ran_booster_release_temp_paths'] );
 	}
 
 	private function fingerprint( GitHubProvider $provider, RepositoryReference $repository ): string {

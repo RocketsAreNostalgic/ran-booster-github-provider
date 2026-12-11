@@ -98,7 +98,10 @@ final class ReleaseRejectionReasonTest extends TestCase {
 		);
 		$one_shot_rejection = $this->one_shot_rejection( $one_shot_registrar );
 
-		self::assertSame( RepositoryReleaseAcquisitionRejected::INCOMPATIBLE, $one_shot_rejection->reason );
+		self::assertSame(
+			'tag_mismatch' === $reason ? RepositoryReleaseAcquisitionRejected::CHANGED : RepositoryReleaseAcquisitionRejected::INCOMPATIBLE,
+			$one_shot_rejection->reason
+		);
 		self::assertSame( $code, $one_shot_rejection->detail );
 		self::assertSame( array( true ), $one_shot_registrar->flags );
 	}
