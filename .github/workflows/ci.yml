@@ -119,7 +119,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: RocketsAreNostalgic/ran-booster-github-example
-          ref: 6cf9af6d6a62ae1578fff3a41c1f0948f40c1363
+          ref: b86b30f692ebd09659aa395747126fa29b880fd9
           persist-credentials: false
           path: example
 
@@ -177,18 +177,18 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Check out certified Booster host
-        # Core main 108357f2 (beta.53 Strategy X certification): Provider API15, RepositoryWebhookLifecycle v4.
+        # Core main e6b6124f (beta.53 Strategy X certification): Provider API15, RepositoryWebhookLifecycle v4.
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: RocketsAreNostalgic/ran-booster
-          ref: 108357f2043fe07c1c9242d0aaf0210a70c59861
+          ref: e6b6124fa996ff690b3e95e39d63cecb9b5ce30a
           persist-credentials: false
           path: booster
 
       - name: Verify exact source and host revisions
         env:
           RAN_EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          RAN_BOOSTER_HOST_SHA: 108357f2043fe07c1c9242d0aaf0210a70c59861
+          RAN_BOOSTER_HOST_SHA: e6b6124fa996ff690b3e95e39d63cecb9b5ce30a
         run: |
           set -euo pipefail
           test -n "$RAN_EXPECTED_SHA"
@@ -275,18 +275,18 @@ jobs:
         run: bash scripts/ci-quality-phase.sh baseline
 
       - name: Check out certified Booster host
-        # Core main 108357f2 (beta.53 Strategy X certification): Provider API15, RepositoryWebhookLifecycle v4.
+        # Core main e6b6124f (beta.53 Strategy X certification): Provider API15, RepositoryWebhookLifecycle v4.
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: RocketsAreNostalgic/ran-booster
-          ref: 108357f2043fe07c1c9242d0aaf0210a70c59861
+          ref: e6b6124fa996ff690b3e95e39d63cecb9b5ce30a
           persist-credentials: false
           path: booster
 
       - name: Run certified-host quality aggregate
         env:
           RAN_EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          RAN_BOOSTER_HOST_SHA: 108357f2043fe07c1c9242d0aaf0210a70c59861
+          RAN_BOOSTER_HOST_SHA: e6b6124fa996ff690b3e95e39d63cecb9b5ce30a
           RAN_BOOSTER_CORE_PATH: ${{ github.workspace }}/booster
           RAN_CI_PHASE_STATE: ${{ runner.temp }}/provider-phase-${{ matrix.php }}
         working-directory: provider

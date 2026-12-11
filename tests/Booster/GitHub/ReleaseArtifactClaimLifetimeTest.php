@@ -252,6 +252,7 @@ final class ReleaseArtifactClaimLifetimeTest extends TestCase {
 			self::assertFileDoesNotExist( $provider_path );
 			self::assertTrue( is_link( $directory ) );
 			self::assertSame( 'unrelated', file_get_contents( $sentinel ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Test-only replacement sentinel.
+			self::assertFileDoesNotExist( $replacement . '/archive.zip' );
 			self::assertDirectoryExists( $quarantine );
 		} finally {
 			$this->reset_filesystem_hooks();
