@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0-beta.34](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/compare/v1.0.0-beta.33...v1.0.0-beta.34) (2026-12-11)
+
+
+### Bug Fixes
+
+* **provider:** preserve release/HTTP errors and PAT scope ([#173](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/173)) ([44fef1d](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/commit/44fef1d8e1e19df37d002f63328e6f697242e4f3))
+
 ## [1.0.0-beta.33](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/compare/v1.0.0-beta.32...v1.0.0-beta.33) (2026-12-11)
 
 
