@@ -48,10 +48,27 @@ final class ReleaseInspectionTest extends TestCase {
 		self::assertSame( 'example', $result->package_root );
 		self::assertSame( 'example.php', $result->main_file );
 		self::assertMatchesRegularExpression( '/\Av2:[a-f0-9]{64}\z/D', $result->fingerprint );
+		self::assertTrue( $result->publication_immutable );
+		self::assertTrue( $result->provenance_verified );
 		self::assertSame( 'https://github.com/owner/example/releases/tag/v1.2.3', $provider->release_details_url( $repository, $result->tag ) );
 		foreach ( NeutralReleaseUpdaterFixtures::requests() as $request ) {
 			self::assertStringNotContainsString( sys_get_temp_dir(), $request[0] );
 		}
+	}
+
+	public function test_inspection_preserves_mutable_publication_and_provenance_flags(): void {
+		NeutralReleaseUpdaterFixtures::queue( NeutralReleaseUpdaterFixtures::proof( immutable: false ) );
+
+		$result = $this->provider()->inspect_release(
+			'plugin',
+			new RepositoryReference( 'owner/example', '123456789', false, null ),
+			'42',
+			'v1.2.3',
+			'stable'
+		);
+
+		self::assertFalse( $result->publication_immutable );
+		self::assertFalse( $result->provenance_verified );
 	}
 
 	public function test_inspects_theme_identity_through_the_same_service(): void {

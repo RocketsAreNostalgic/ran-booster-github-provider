@@ -9,6 +9,7 @@ require_once dirname( __DIR__, 2 ) . '/Support/NeutralReleaseUpdaterFixtures.php
 use PHPUnit\Framework\TestCase;
 use RAN\BoosterGitHubProvider\V1\GitHubProvider;
 use RAN\RepositoryProvider\RepositoryReference;
+use RAN\RepositoryProvider\RepositoryReleaseAcquisitionRejected;
 use RAN\RepositoryProvider\RepositoryReleaseInspectionRejected;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\NeutralReleaseUpdaterFixtures;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\EmptyAuthenticatedWebhookDeliveryEvidenceReader;
@@ -38,7 +39,7 @@ final class ReleaseRejectionReasonTest extends TestCase {
 			'asset_too_large'            => 'package_archive_too_large',
 			'digest_missing'             => 'digest_missing',
 			'download_size_mismatch'     => 'package_archive_size_invalid',
-			'download_digest_mismatch'   => null,
+			'download_digest_mismatch'   => 'download_digest_mismatch',
 			'archive_unreadable'         => 'package_archive_unreadable',
 			'archive_entry_limit'        => 'package_archive_entry_limit',
 			'archive_size_limit'         => 'package_archive_too_large',
@@ -84,6 +85,25 @@ final class ReleaseRejectionReasonTest extends TestCase {
 		self::assertSame( RepositoryReleaseInspectionRejected::INCOMPATIBLE, $rejection->reason );
 		self::assertSame( $code, $rejection->detail );
 		self::assertSame( array( true ), $registrar->flags );
+
+		$one_shot_registrar = new RejectionRegistrarFixture(
+			new RejectionSourceFixture(
+				$this->rejected(
+					array(
+						'reason' => $reason,
+						'detail' => null,
+					)
+				)
+			)
+		);
+		$one_shot_rejection = $this->one_shot_rejection( $one_shot_registrar );
+
+		self::assertSame(
+			'tag_mismatch' === $reason ? RepositoryReleaseAcquisitionRejected::CHANGED : RepositoryReleaseAcquisitionRejected::INCOMPATIBLE,
+			$one_shot_rejection->reason
+		);
+		self::assertSame( $code, $one_shot_rejection->detail );
+		self::assertSame( array( true ), $one_shot_registrar->flags );
 	}
 
 	public function test_free_text_detail_never_travels(): void {
@@ -236,6 +256,17 @@ final class ReleaseRejectionReasonTest extends TestCase {
 		self::assertSame( RepositoryReleaseInspectionRejected::INCOMPATIBLE, $rejection->reason );
 		self::assertNull( $rejection->detail );
 		self::assertSame( array( true, false ), $registrar->flags );
+
+		$one_shot_registrar = new RejectionRegistrarFixture(
+			new RejectionSourceFixture( $this->envelope( false, 'invalid_configuration', null ) ),
+			new RejectionSourceFixture( $this->envelope( false, 'package_incompatible', null ) )
+		);
+
+		$one_shot_rejection = $this->one_shot_rejection( $one_shot_registrar );
+
+		self::assertSame( RepositoryReleaseAcquisitionRejected::INCOMPATIBLE, $one_shot_rejection->reason );
+		self::assertNull( $one_shot_rejection->detail );
+		self::assertSame( array( true, false ), $one_shot_registrar->flags );
 	}
 
 	public function test_invalid_configuration_with_the_sixth_key_also_retries_and_other_failures_do_not(): void {
@@ -276,6 +307,15 @@ final class ReleaseRejectionReasonTest extends TestCase {
 			return $rejection;
 		}
 		self::fail( 'The inspection was not rejected.' );
+	}
+
+	private function one_shot_rejection( RejectionRegistrarFixture $registrar ): RepositoryReleaseAcquisitionRejected {
+		try {
+			$this->provider( $registrar )->acquire_release_one_shot( 'plugin', $this->repository(), '42', 'v1.2.3', 'stable' );
+		} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+			return $rejection;
+		}
+		self::fail( 'The one-shot acquisition was not rejected.' );
 	}
 
 	private function provider( RejectionRegistrarFixture $registrar ): GitHubProvider {
@@ -334,6 +374,12 @@ final class RejectionSourceFixture {
 	/** @return array<array-key,mixed> */
 	// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Structural release-source double preserves the public inspection signature.
 	public function inspect( string $id, string $tag ): array {
+		return $this->inspect;
+	}
+
+	/** @return array<array-key,mixed> */
+	// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Structural release-source double preserves the public acquisition signature.
+	public function acquire( string $id, string $tag, ?string $fingerprint = null ): array {
 		return $this->inspect;
 	}
 }

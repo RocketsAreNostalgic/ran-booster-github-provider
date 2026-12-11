@@ -18,6 +18,7 @@ use RAN\RepositoryProvider\ProviderFailure;
 use RAN\RepositoryProvider\RepositoryReference;
 use RAN\RepositoryProvider\RepositoryReleaseAcquirer;
 use RAN\RepositoryProvider\RepositoryReleaseAcquisitionRejected;
+use RAN\RepositoryProvider\RepositoryReleaseOneShotAcquirer;
 use RAN\RepositoryProvider\RepositoryReleaseReadUnavailable;
 use RuntimeException;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\NeutralReleaseUpdaterFixtures;
@@ -202,13 +203,117 @@ final class ReleaseAcquisitionTest extends TestCase {
 		}
 	}
 
+	public function test_one_shot_acquisition_downloads_once_agrees_with_artifact_and_hands_off_custody(): void {
+		foreach ( array( true, false ) as $immutable ) {
+			NeutralReleaseUpdaterFixtures::reset();
+			$provider   = $this->provider( new RepositoryResolverSecretsStub() );
+			$repository = new RepositoryReference( 'owner/example', '123456789', false, null );
+			NeutralReleaseUpdaterFixtures::queue( NeutralReleaseUpdaterFixtures::proof( immutable: $immutable ) );
+
+			$acquired = $provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+
+			// Single proof chain: repo identity, release metadata, commit sha, and one archive download.
+			self::assertCount( 4, NeutralReleaseUpdaterFixtures::requests() );
+			self::assertSame( '42', $acquired->inspection->provider_release_id );
+			self::assertSame( 'v1.2.3', $acquired->inspection->tag );
+			self::assertSame( $acquired->artifact->version(), $acquired->inspection->version );
+			self::assertSame( str_repeat( 'a', 40 ), $acquired->inspection->provider_commit_id );
+			self::assertSame( $acquired->artifact->package_root(), $acquired->inspection->package_root );
+			self::assertSame( $acquired->artifact->main_file(), $acquired->inspection->main_file );
+			self::assertMatchesRegularExpression( '/\Av2:[a-f0-9]{64}\z/D', $acquired->inspection->fingerprint );
+			self::assertSame( $immutable, $acquired->inspection->publication_immutable );
+			self::assertSame( $immutable, $acquired->inspection->provenance_verified );
+			self::assertSame( 'example/example.php', $acquired->artifact->identifier( 'plugin' ) );
+
+			$provider_paths = $GLOBALS['ran_booster_release_temp_paths'];
+			self::assertCount( 1, $provider_paths );
+			$prepared = ReleaseArtifactCustodian::claim( $acquired->artifact->handoff_to_core() );
+			self::assertInstanceOf( PreparedArtifact::class, $prepared );
+			self::assertSame( $acquired->inspection->provider_commit_id, $prepared->get_resolved_ref() );
+			self::assertFileDoesNotExist( $provider_paths[0] );
+			$prepared->assert_unchanged();
+			$directory = dirname( $prepared->get_path() );
+			$prepared->cleanup();
+			self::assertDirectoryDoesNotExist( $directory );
+		}
+	}
+
+	public function test_one_shot_acquisition_rejects_package_type_mismatch_identity_change_and_deleted_release(): void {
+		$provider   = $this->provider( new RepositoryResolverSecretsStub() );
+		$repository = new RepositoryReference( 'owner/example', '123456789', false, null );
+
+		// Package type mismatch surfaces INCOMPATIBLE with package_type_mismatch detail and cleans temp file.
+		NeutralReleaseUpdaterFixtures::queue( NeutralReleaseUpdaterFixtures::proof( 'theme' ) );
+		try {
+			$provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'One-shot acquisition of a theme as a plugin must reject as incompatible.' );
+		} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+			self::assertSame( RepositoryReleaseAcquisitionRejected::INCOMPATIBLE, $rejection->reason );
+			self::assertSame( 'package_type_mismatch', $rejection->detail );
+		}
+		self::assertNotEmpty( $GLOBALS['ran_booster_release_temp_paths'] );
+		foreach ( $GLOBALS['ran_booster_release_temp_paths'] as $path ) {
+			self::assertFileDoesNotExist( $path );
+		}
+
+		// Repository identity change surfaces typed 409 RepositoryReleaseReadUnavailable.
+		NeutralReleaseUpdaterFixtures::reset();
+		NeutralReleaseUpdaterFixtures::queue( array( NeutralReleaseUpdaterFixtures::response( 200, array( 'id' => 987654321 ) ) ) );
+		try {
+			$provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'One-shot acquisition with changed repository identity must fail.' );
+		} catch ( RuntimeException $failure ) {
+			self::assertInstanceOf( RepositoryReleaseReadUnavailable::class, $failure );
+			self::assertSame( 409, $failure->getCode() );
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'repository_identity_changed', $carried->reason );
+		}
+
+		// Deleted release rejects as INVALID_RELEASE.
+		NeutralReleaseUpdaterFixtures::reset();
+		NeutralReleaseUpdaterFixtures::queue(
+			array(
+				NeutralReleaseUpdaterFixtures::response( 200, array( 'id' => 123456789 ) ),
+				NeutralReleaseUpdaterFixtures::response( 404, array( 'message' => 'Not Found' ) ),
+			)
+		);
+		try {
+			$provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'One-shot acquisition of a deleted release must reject as invalid_release.' );
+		} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+			self::assertSame( RepositoryReleaseAcquisitionRejected::INVALID_RELEASE, $rejection->reason );
+		}
+
+		// Retagged mutable release rejects as CHANGED through real updater without downloading an archive.
+		NeutralReleaseUpdaterFixtures::reset();
+		NeutralReleaseUpdaterFixtures::queue(
+			array(
+				NeutralReleaseUpdaterFixtures::response( 200, array( 'id' => 123456789 ) ),
+				NeutralReleaseUpdaterFixtures::response(
+					200,
+					NeutralReleaseUpdaterFixtures::listed_release( tag: 'v1.2.4', id: 42, immutable: false )
+				),
+			)
+		);
+		try {
+			$provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'One-shot acquisition of a retagged mutable release must reject as release_changed.' );
+		} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+			self::assertSame( RepositoryReleaseAcquisitionRejected::CHANGED, $rejection->reason );
+			self::assertNull( $rejection->detail );
+		}
+		self::assertCount( 2, NeutralReleaseUpdaterFixtures::requests() );
+		self::assertSame( array(), $GLOBALS['ran_booster_release_temp_paths'] );
+	}
+
 	private function fingerprint( GitHubProvider $provider, RepositoryReference $repository ): string {
 		NeutralReleaseUpdaterFixtures::queue( NeutralReleaseUpdaterFixtures::proof() );
 
 		return $provider->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' )->fingerprint;
 	}
 
-	private function provider( RepositoryResolverSecretsStub $credentials ): GitHubProvider&RepositoryReleaseAcquirer {
+	private function provider( RepositoryResolverSecretsStub $credentials ): GitHubProvider&RepositoryReleaseAcquirer&RepositoryReleaseOneShotAcquirer {
 		$provider = GitHubProvider::create(
 			$credentials,
 			new class() implements AuthenticatedWebhookDeliveryEvidenceReader {
@@ -220,6 +325,7 @@ final class ReleaseAcquisitionTest extends TestCase {
 		);
 		self::assertInstanceOf( GitHubProvider::class, $provider );
 		self::assertInstanceOf( RepositoryReleaseAcquirer::class, $provider );
+		self::assertInstanceOf( RepositoryReleaseOneShotAcquirer::class, $provider );
 
 		return $provider;
 	}

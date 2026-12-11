@@ -78,9 +78,9 @@ final class NeutralReleaseUpdaterFixtures {
 	}
 
 	/** @return list<array<string, mixed>> */
-	public static function proof( string $type = 'plugin', string $locator = 'owner/example', string $tag = 'v1.2.3', string $version = '1.2.3' ): array {
+	public static function proof( string $type = 'plugin', string $locator = 'owner/example', string $tag = 'v1.2.3', string $version = '1.2.3', bool $immutable = true ): array {
 		$archive = self::archive( $type, $locator, $version );
-		$release = self::release( $locator, $tag, $version, $archive );
+		$release = self::release( $locator, $tag, $version, $archive, $immutable );
 
 		return array(
 			self::response( 200, array( 'id' => 123456789 ) ),
@@ -91,13 +91,13 @@ final class NeutralReleaseUpdaterFixtures {
 	}
 
 	/** @return array<string, mixed> */
-	public static function listed_release( string $locator = 'owner/example', string $tag = 'v1.2.3', bool $prerelease = false, int $id = 42 ): array {
+	public static function listed_release( string $locator = 'owner/example', string $tag = 'v1.2.3', bool $prerelease = false, int $id = 42, bool $immutable = true ): array {
 		return array(
 			'assets'       => array( array( 'name' => 'example.zip' ) ),
 			'draft'        => false,
 			'html_url'     => 'https://github.com/' . $locator . '/releases/tag/' . $tag,
 			'id'           => $id,
-			'immutable'    => true,
+			'immutable'    => $immutable,
 			'prerelease'   => $prerelease,
 			'published_at' => '2026-08-22T10:00:00Z',
 			'tag_name'     => $tag,
@@ -144,8 +144,8 @@ final class NeutralReleaseUpdaterFixtures {
 	}
 
 	/** @return array<string, mixed> */
-	private static function release( string $locator, string $tag, string $version, string $archive ): array {
-		$release           = self::listed_release( $locator, $tag, str_contains( $version, '-' ) );
+	private static function release( string $locator, string $tag, string $version, string $archive, bool $immutable = true ): array {
+		$release           = self::listed_release( $locator, $tag, str_contains( $version, '-' ), 42, $immutable );
 		$release['assets'] = array(
 			array(
 				'digest' => 'sha256:' . hash( 'sha256', $archive ),

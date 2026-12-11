@@ -22,6 +22,7 @@ use RAN\RepositoryProvider\ProviderRegistry;
 use RAN\RepositoryProvider\ProviderRegistrationContext;
 use RAN\RepositoryProvider\ProviderSecretPolicyCatalog;
 use RAN\RepositoryProvider\ProviderWebhookProfileReader;
+use RAN\RepositoryProvider\RepositoryBranchLister;
 use RAN\RepositoryProvider\RepositoryBrowser;
 use RAN\RepositoryProvider\RepositoryProvider;
 use RAN\RepositoryProvider\RepositoryReference;
@@ -30,6 +31,7 @@ use RAN\RepositoryProvider\RepositoryReleaseCandidateListing;
 use RAN\RepositoryProvider\RepositoryReleaseInspector;
 use RAN\RepositoryProvider\RepositoryReleaseMetadata;
 use RAN\RepositoryProvider\RepositoryReleaseNativeTargets;
+use RAN\RepositoryProvider\RepositoryReleaseOneShotAcquirer;
 use RAN\RepositoryProvider\RepositoryWebhookLifecycle;
 use RAN\RepositoryProvider\RepositoryWebhookSettingsLink;
 use RAN\RepositoryProvider\WebhookNormalizer;
@@ -185,11 +187,13 @@ final class VendorConformanceTest extends TestCase {
 				CredentialValidator::class,
 				RepositoryBrowser::class,
 				CredentialedPublicRepositoryBrowser::class,
+				RepositoryBranchLister::class,
 				ProviderCredentialPolicySupplier::class,
 				WebhookNormalizer::class,
 				RepositoryWebhookSettingsLink::class,
 				RepositoryWebhookLifecycle::class,
 				RepositoryReleaseAcquirer::class,
+				RepositoryReleaseOneShotAcquirer::class,
 				RepositoryReleaseCandidateListing::class,
 				RepositoryReleaseInspector::class,
 				RepositoryReleaseMetadata::class,

@@ -80,7 +80,34 @@ final class ReleaseCandidateListingTest extends TestCase {
 		self::assertSame( '2.0.0-beta.2', $result->candidates[0]->version );
 		self::assertTrue( $result->candidates[0]->prerelease );
 		self::assertSame( array( 'example.zip' ), $result->candidates[0]->expected_asset_names );
+		self::assertTrue( $result->candidates[0]->publication_immutable );
+		self::assertNull( $result->candidates[0]->provenance_verified );
 		self::assertStringContainsString( '/repos/owner/example/releases', NeutralReleaseUpdaterFixtures::requests()[0][0] );
+	}
+
+	public function test_listing_preserves_mutable_and_immutable_candidate_flags(): void {
+		NeutralReleaseUpdaterFixtures::queue(
+			array(
+				NeutralReleaseUpdaterFixtures::listing(
+					array(
+						NeutralReleaseUpdaterFixtures::listed_release( tag: 'v1.2.4', id: 43, immutable: true ),
+						NeutralReleaseUpdaterFixtures::listed_release( tag: 'v1.2.3', id: 42, immutable: false ),
+					)
+				),
+			)
+		);
+
+		$result = $this->provider( new RepositoryResolverSecretsStub() )->list_release_candidates(
+			'plugin',
+			new RepositoryReference( 'owner/example', '123456789', false, null ),
+			'stable'
+		);
+
+		self::assertCount( 2, $result->candidates );
+		self::assertTrue( $result->candidates[0]->publication_immutable );
+		self::assertNull( $result->candidates[0]->provenance_verified );
+		self::assertFalse( $result->candidates[1]->publication_immutable );
+		self::assertNull( $result->candidates[1]->provenance_verified );
 	}
 
 	public function test_theme_listing_uses_stable_channel(): void {

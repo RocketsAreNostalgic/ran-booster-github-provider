@@ -15,6 +15,7 @@ use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\RepositoryResolver
 use RAN\RepositoryProvider\ArchiveRequest;
 use RAN\RepositoryProvider\AuthenticatedPreparedArchive;
 use RAN\RepositoryProvider\ProviderCredentialStore;
+use RAN\RepositoryProvider\RepositoryBranchListRequest;
 use RAN\RepositoryProvider\RepositoryLookupRequest;
 use RAN\RepositoryProvider\RepositoryReference;
 use RuntimeException;
@@ -407,6 +408,51 @@ final class ProviderOperationGuardTest extends TestCase {
 				yield $stage . '-' . $failure => array( $stage, $failure );
 			}
 		}
+	}
+
+	public function test_branch_listing_and_one_shot_acquisition_honor_the_operation_guard(): void {
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset( array() );
+		$provider  = $this->provider( static fn (): bool => false );
+		$reference = new RepositoryReference( 'owner/example', '42', false, null );
+
+		try {
+			$provider->list_branches( new RepositoryBranchListRequest( $reference ) );
+			self::fail( 'Unavailable selection must refuse branch listing before HTTP.' );
+		} catch ( RuntimeException $failure ) {
+			self::assertSame( 'GitHub provider operation is unavailable.', $failure->getMessage() );
+		}
+		self::assertSame( array(), \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+
+		try {
+			$provider->acquire_release_one_shot( 'plugin', $reference, '42', 'v1.2.3', 'stable' );
+			self::fail( 'Unavailable selection must refuse one-shot acquisition before filesystem or registrar access.' );
+		} catch ( RuntimeException $failure ) {
+			self::assertSame( 'GitHub provider operation is unavailable.', $failure->getMessage() );
+		}
+
+		// Selection loss mid-pagination propagates the guard failure instead of returning a partial branch list.
+		$first_page = array();
+		for ( $i = 1; $i <= 100; ++$i ) {
+			$first_page[] = array( 'name' => 'branch-' . $i );
+		}
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_response(),
+				array(
+					'response' => array( 'code' => 200 ),
+					// phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- WordPress is not loaded in unit tests.
+					'body'     => json_encode( $first_page, JSON_THROW_ON_ERROR ),
+				),
+			)
+		);
+		$mid_guard = $this->provider( static fn (): bool => count( \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() ) < 2 );
+		try {
+			$mid_guard->list_branches( new RepositoryBranchListRequest( $reference ) );
+			self::fail( 'Selection loss during branch pagination must not return partial results.' );
+		} catch ( RuntimeException $failure ) {
+			self::assertSame( 'GitHub provider operation is unavailable.', $failure->getMessage() );
+		}
+		self::assertCount( 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 	}
 
 	/** @return array<string,mixed> */
