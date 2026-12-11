@@ -45,12 +45,13 @@ final readonly class WebhookNormalizer implements WebhookNormalizerContract {
 					'This check is not scoped to the repository selected above. Save a GitHub webhook secret before sending a provider delivery.'
 				);
 			}
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $exception ) {
 			return new ProviderDiagnosticResult(
 				ProviderDiagnosticResult::FAILED,
 				'gh.webhook.configuration_unavailable',
 				'Site-wide Push-to-Deploy check: GitHub webhook configuration could not be read.',
-				'Check the credential sidecar and save the GitHub webhook configuration again.'
+				'Check the credential sidecar and save the GitHub webhook configuration again.',
+				$exception
 			);
 		}
 

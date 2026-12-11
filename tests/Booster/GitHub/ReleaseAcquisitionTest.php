@@ -95,7 +95,7 @@ final class ReleaseAcquisitionTest extends TestCase {
 			$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.4', $fingerprint, 'stable' );
 			self::fail( 'Changed prospective evidence must reject acquisition.' );
 		} catch ( RepositoryReleaseAcquisitionRejected $exception ) {
-			self::assertSame( RepositoryReleaseAcquisitionRejected::INVALID_RELEASE, $exception->reason );
+			self::assertSame( RepositoryReleaseAcquisitionRejected::CHANGED, $exception->reason );
 		}
 
 		foreach ( $GLOBALS['ran_booster_release_temp_paths'] as $path ) {
@@ -193,7 +193,8 @@ final class ReleaseAcquisitionTest extends TestCase {
 				$provider->acquire_release( $requested_type, $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
 				self::fail( 'Acquiring a ' . $archive_type . ' archive as ' . $requested_type . ' must reject.' );
 			} catch ( RepositoryReleaseAcquisitionRejected $exception ) {
-				self::assertSame( RepositoryReleaseAcquisitionRejected::INVALID_RELEASE, $exception->reason );
+				self::assertSame( RepositoryReleaseAcquisitionRejected::INCOMPATIBLE, $exception->reason );
+				self::assertSame( 'package_type_mismatch', $exception->detail );
 			}
 
 			self::assertNotEmpty( $GLOBALS['ran_booster_release_temp_paths'] );

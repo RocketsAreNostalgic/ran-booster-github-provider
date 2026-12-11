@@ -124,16 +124,27 @@ final class RepositoryWebhookClientTest extends TestCase {
 
 	/** @param 'upsert'|'check'|'ping'|'delete' $action */
 	#[DataProvider( 'all_actions' )]
-	public function test_preflight_transport_and_server_errors_report_assessment_unavailable( string $action ): void {
-		foreach ( array( new RepositoryResolverWpError( 'http_request_failed' ), $this->response( 503, array( 'message' => 'upstream-response-canary' ) ) ) as $reply ) {
+	public function test_preflight_transport_and_server_errors_preserve_their_exact_codes( string $action ): void {
+		foreach ( array(
+			array( new RepositoryResolverWpError( 'http_request_failed' ), 'transport_other' ),
+			array( new RepositoryResolverWpError( 'http_request_timed_out' ), 'http_timeout' ),
+			array( new RepositoryResolverWpError( 'http_dns_failed' ), 'dns_failed' ),
+			array( new RepositoryResolverWpError( 'http_tls_failed' ), 'tls_failed' ),
+			array( new RepositoryResolverWpError( 'http_request_not_executed' ), 'blocked_by_site' ),
+			array( $this->response( 302, array(), array( 'Location' => 'https://other.example/repos' ) ), 'redirect_blocked' ),
+			array( $this->response( 405, array( 'message' => 'upstream-response-canary' ) ), 'http_4xx_other' ),
+			array( $this->response( 410, array( 'message' => 'upstream-response-canary' ) ), 'http_4xx_other' ),
+			array( $this->response( 403, array(), array( 'X-GitHub-SSO' => 'required; url=https://github.com/orgs/org/sso?authorization_request=secret' ) ), 'sso_authorization_required' ),
+			array( $this->response( 503, array( 'message' => 'upstream-response-canary' ) ), 'assessment_unavailable' ),
+		) as list( $reply, $expected_code ) ) {
 			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue( array( $reply ) );
 
 			$result = $this->invoke( $action );
 
-			self::assertSame( 'failed', $result->state(), $action );
-			self::assertSame( 'assessment_unavailable', $result->code(), $action );
-			self::assertNull( $result->hook_id(), $action );
-			self::assertCount( 1, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests(), $action );
+			self::assertSame( 'failed', $result->state(), $action . ':' . $expected_code );
+			self::assertSame( $expected_code, $result->code(), $action . ':' . $expected_code );
+			self::assertNull( $result->hook_id(), $action . ':' . $expected_code );
+			self::assertCount( 1, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests(), $action . ':' . $expected_code );
 			$this->assert_no_secrets( $result );
 		}
 	}
@@ -613,7 +624,6 @@ final class RepositoryWebhookClientTest extends TestCase {
 			'post-delete list 503'       => $this->response( 503, array() ),
 			'post-delete list transport' => new RepositoryResolverWpError( 'http_request_failed' ),
 			'post-delete list invalid'   => $this->raw_response( 200, '{}' ),
-			'hook still present'         => $this->response( 200, array( $this->hook( 55, self::URL ) ) ),
 		) as $label => $after ) {
 			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
 				array(
@@ -629,6 +639,22 @@ final class RepositoryWebhookClientTest extends TestCase {
 			self::assertSame( '55', $uncertain->hook_id(), $label );
 			self::assertFalse( $uncertain->confirms_absence(), $label );
 		}
+
+		// When post-delete readback succeeds and still observes the hook, report partial hook_still_present.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repo_ok(),
+				$this->response( 200, array( $this->hook( 55, self::URL ) ) ),
+				$this->response( 204, array() ),
+				$this->response( 200, array( $this->hook( 55, self::URL ) ) ),
+			)
+		);
+		$still_present = ( new RepositoryWebhookClient() )->delete( self::ID, self::REPO, self::URL, self::TOKEN );
+		self::assertSame( 'partial', $still_present->state() );
+		self::assertSame( 'hook_still_present', $still_present->code() );
+		self::assertSame( '55', $still_present->hook_id() );
+		self::assertSame( 'matched', $still_present->to_array()['configuration']['endpoint'] );
+		self::assertFalse( $still_present->confirms_absence() );
 	}
 
 	/** @return iterable<string, array{string, list<mixed>, bool}> */
@@ -680,12 +706,13 @@ final class RepositoryWebhookClientTest extends TestCase {
 		yield 'credential rejected' => array( 401, array(), 'failed', 'credential_rejected', 'GitHub rejected the selected credential. Choose a valid credential and try again.' );
 		yield 'permission denied' => array( 403, array(), 'failed', 'permission_denied', 'The selected credential cannot manage webhooks on this repository.' );
 		yield 'primary rate limit' => array( 403, array( 'x-ratelimit-remaining' => '0' ), 'ambiguous', 'rate_limited', 'GitHub rate limited the request. Wait, then validate; the outcome was not confirmed.' );
-		yield 'retry-after seconds' => array( 403, array( 'retry-after' => '60' ), 'ambiguous', 'rate_limited', 'GitHub rate limited the request. Wait, then validate; the outcome was not confirmed.' );
-		yield 'retry-after date' => array( 403, array( 'retry-after' => 'Wed, 21 Oct 2026 07:28:00 GMT' ), 'ambiguous', 'rate_limited', 'GitHub rate limited the request. Wait, then validate; the outcome was not confirmed.' );
+		yield 'retry-after seconds' => array( 403, array( 'retry-after' => '60' ), 'ambiguous', 'rate_limited_secondary', 'GitHub rate limited the request. Wait, then validate; the outcome was not confirmed. Try again in about 1 minute.' );
+		yield 'retry-after date' => array( 403, array( 'retry-after' => 'Wed, 21 Oct 2015 07:28:00 GMT' ), 'ambiguous', 'rate_limited_secondary', 'GitHub rate limited the request. Wait, then validate; the outcome was not confirmed.' );
 		yield 'too many requests' => array( 429, array(), 'ambiguous', 'rate_limited', 'GitHub rate limited the request. Wait, then validate; the outcome was not confirmed.' );
 		yield 'not found or no access' => array( 404, array(), 'failed', 'repository_not_found_or_no_access', 'GitHub could not find the repository, or the credential cannot manage its webhooks.' );
 		yield 'bad request' => array( 400, array(), 'failed', 'http_4xx_other', 'GitHub rejected the fixed webhook inputs.' );
 		yield 'validation failed' => array( 422, array(), 'failed', 'http_4xx_other', 'GitHub rejected the fixed webhook inputs.' );
+		yield 'redirect blocked' => array( 302, array( 'location' => 'https://other.example/hooks' ), 'failed', 'redirect_blocked', 'GitHub redirected the request somewhere that is not allowed. Nothing was changed on GitHub.' );
 		yield 'transport failure' => array( null, array(), 'ambiguous', 'transport_other', 'GitHub could not be reached; the outcome is unknown.' );
 		yield 'server error keeps fallback' => array( 503, array(), 'ambiguous', '', 'Inspect the provider state before retrying; automatic retry is disabled.' );
 	}
@@ -719,9 +746,12 @@ final class RepositoryWebhookClientTest extends TestCase {
 			$expected_text  = $remediation;
 			if ( $before_mutation ) {
 				$expected_text = match ( $code ) {
-					'rate_limited'    => 'GitHub rate limited the request. Nothing was changed on GitHub.',
-					'transport_other' => 'GitHub could not be reached. Nothing was changed on GitHub.',
-					default           => $remediation,
+					'rate_limited'           => 'GitHub rate limited the request. Nothing was changed on GitHub.',
+					'rate_limited_secondary' => '60' === ( $headers['retry-after'] ?? null )
+						? 'GitHub rate limited the request. Nothing was changed on GitHub. Try again in about 1 minute.'
+						: 'GitHub rate limited the request. Nothing was changed on GitHub.',
+					'transport_other'        => 'GitHub could not be reached. Nothing was changed on GitHub.',
+					default                  => $remediation,
 				};
 			}
 			self::assertSame( $expected_state, $result->state(), $site );
@@ -738,7 +768,7 @@ final class RepositoryWebhookClientTest extends TestCase {
 	/** @return iterable<string, array{int, array<string,string>, bool, string, string}> */
 	public static function browser_rate_limit_parity_cases(): iterable {
 		yield '403 padded zero remaining' => array( 403, array( 'x-ratelimit-remaining' => ' 0 ' ), true, 'failed', 'rate_limited' );
-		yield '403 retry-after zero' => array( 403, array( 'retry-after' => '0' ), true, 'failed', 'rate_limited' );
+		yield '403 retry-after zero' => array( 403, array( 'retry-after' => '0' ), true, 'failed', 'rate_limited_secondary' );
 		yield '403 invalid http date stays permission denied' => array( 403, array( 'retry-after' => 'Wed, 32 Oct 2026 07:28:00 GMT' ), false, 'failed', 'permission_denied' );
 		yield '400 with rate-limit headers stays input rejection' => array(
 			400,
@@ -770,6 +800,90 @@ final class RepositoryWebhookClientTest extends TestCase {
 			'failed',
 			'http_4xx_other',
 		);
+	}
+
+	public function test_zero_scope_classic_pat_is_never_misclassified_as_fine_grained(): void {
+		$classic_token = 'ghp_' . str_repeat( 'c', 40 );
+		$cases         = array(
+			'ghp prefix with empty header'       => array( $classic_token, null, array( 'x-oauth-scopes' => '' ) ),
+			'ghp prefix with absent header'      => array( $classic_token, null, array() ),
+			'explicit classic with empty header' => array( self::TOKEN, 'classic', array( 'x-oauth-scopes' => '' ) ),
+			'explicit classic absent header'     => array( self::TOKEN, 'classic', array() ),
+			'present empty x-oauth-scopes'       => array( self::TOKEN, null, array( 'x-oauth-scopes' => '' ) ),
+		);
+		foreach ( $cases as $label => list( $token, $kind, $headers ) ) {
+			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+				array(
+					$this->response( 200, array( 'id' => 101 ), $headers ),
+					$this->response( 403, array( 'message' => 'Must have admin rights to Repository.' ) ),
+				)
+			);
+
+			$result = ( new RepositoryWebhookClient() )->check( self::ID, self::REPO, self::URL, $token, $kind );
+
+			self::assertSame( 'failed', $result->state(), $label );
+			self::assertSame( 'classic_scope_insufficient', $result->code(), $label );
+			self::assertCount( 1, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests(), $label );
+		}
+
+		// Fine-grained token with github_pat_ prefix still reports fine_grained_permission_denied even if kind was mislabeled.
+		$fine_token = 'github_pat_' . str_repeat( 'f', 40 );
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->response( 200, array( 'id' => 101 ), array() ),
+				$this->response( 403, array( 'message' => 'Resource not accessible by personal access token' ) ),
+			)
+		);
+		$fine_result = ( new RepositoryWebhookClient() )->check( self::ID, self::REPO, self::URL, $fine_token, 'classic' );
+		self::assertSame( 'failed', $fine_result->state() );
+		self::assertSame( 'fine_grained_permission_denied', $fine_result->code() );
+		self::assertCount( 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+	}
+
+	public function test_json_encoding_failure_returns_failed_before_any_mutating_http_request(): void {
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repo_ok(),
+				$this->response( 200, array() ),
+			)
+		);
+
+		$result = ( new RepositoryWebhookClient() )->upsert( self::ID, self::REPO, self::URL, self::TOKEN, "\xB1\x31" );
+
+		self::assertSame( 'failed', $result->state() );
+		self::assertSame( 'request_encoding_failed', $result->code() );
+		self::assertCount( 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+	}
+
+	public function test_rate_limit_headers_add_bounded_wait_guidance_from_http_date_and_reset_timestamp(): void {
+		$future_http_date = gmdate( \RAN\BoosterGitHubProvider\V1\GitHubHttpClient::HTTP_DATE_FORMAT, time() + 180 );
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->response( 403, array(), array( 'Retry-After' => $future_http_date ) ),
+			)
+		);
+		$secondary = ( new RepositoryWebhookClient() )->check( self::ID, self::REPO, self::URL, self::TOKEN );
+		self::assertSame( 'failed', $secondary->state() );
+		self::assertSame( 'rate_limited_secondary', $secondary->code() );
+		self::assertMatchesRegularExpression( '/Try again in about [23] minutes\.$/', $secondary->to_array()['remediation'] );
+
+		$future_reset = (string) ( time() + 180 );
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->response(
+					403,
+					array(),
+					array(
+						'X-RateLimit-Remaining' => '0',
+						'X-RateLimit-Reset'     => $future_reset,
+					)
+				),
+			)
+		);
+		$primary = ( new RepositoryWebhookClient() )->check( self::ID, self::REPO, self::URL, self::TOKEN );
+		self::assertSame( 'failed', $primary->state() );
+		self::assertSame( 'rate_limited', $primary->code() );
+		self::assertMatchesRegularExpression( '/Try again in about [23] minutes\.$/', $primary->to_array()['remediation'] );
 	}
 
 	/** @param array<string,string> $headers */

@@ -10,8 +10,12 @@ use RAN\RepositoryProvider\ProviderDiagnosticRequest;
 use RAN\RepositoryProvider\ProviderDiagnosticResult;
 use RAN\RepositoryProvider\ProviderDiagnostics;
 use RAN\RepositoryProvider\ProviderFailure;
+use RAN\RepositoryProvider\ProviderRequestFailed;
 use RuntimeException;
 
+/**
+ * GitHub credential and repository reachability diagnostics for Core troubleshooting.
+ */
 final readonly class Diagnostics implements ProviderDiagnostics {
 
 	public function __construct( private RepositoryBrowser $browser ) {
@@ -52,24 +56,37 @@ final readonly class Diagnostics implements ProviderDiagnostics {
 			);
 		}
 
+		$carried_failure = null !== $result->failure ? new ProviderRequestFailed( $result->failure ) : null;
 		if ( CredentialValidationResult::RATE_LIMITED === $result->reason ) {
 			return new ProviderDiagnosticResult(
 				ProviderDiagnosticResult::WARNING,
 				'gh.credential.rate_limited',
 				'GitHub rate-limited credential validation.',
-				'Try the check again after the rate limit resets.'
+				'Try the check again after the rate limit resets.',
+				$carried_failure
+			);
+		}
+
+		if ( 'credential_store_unavailable' === $result->failure?->reason ) {
+			return new ProviderDiagnosticResult(
+				ProviderDiagnosticResult::WARNING,
+				'gh.credential.store_unavailable',
+				'Booster could not read the saved GitHub credential.',
+				'Check the credential sidecar and try again.',
+				$carried_failure
 			);
 		}
 
 		if ( in_array( $result->reason, array( CredentialValidationResult::UNAVAILABLE, CredentialValidationResult::INVALID_RESPONSE ), true ) ) {
-			return $this->unavailable_result( 'gh.credential.unavailable', 'GitHub credential validation could not be completed.' );
+			return $this->unavailable_result( 'gh.credential.unavailable', 'GitHub credential validation could not be completed.', $carried_failure );
 		}
 
 		return new ProviderDiagnosticResult(
 			ProviderDiagnosticResult::FAILED,
 			'gh.credential.invalid',
 			'GitHub did not accept the selected credential.',
-			'Check the token, repository access, organisation approval, and expiry.'
+			'Check the token, repository access, organisation approval, and expiry.',
+			$carried_failure
 		);
 	}
 
@@ -105,12 +122,15 @@ final readonly class Diagnostics implements ProviderDiagnostics {
 	private function repository_failure( RuntimeException $exception ): ProviderDiagnosticResult {
 		$code    = $exception->getCode();
 		$failure = ProviderFailure::carried( $exception );
-		if ( in_array( $failure?->reason, array( 'credential_missing', 'credential_format_invalid' ), true ) ) {
+		if ( in_array( $failure?->reason, array( 'credential_missing', 'credential_format_invalid', 'credential_store_unavailable' ), true ) ) {
+			$store_unavailable = 'credential_store_unavailable' === $failure->reason;
 			return new ProviderDiagnosticResult(
-				ProviderDiagnosticResult::FAILED,
+				$store_unavailable ? ProviderDiagnosticResult::WARNING : ProviderDiagnosticResult::FAILED,
 				'gh.repository.credential_unavailable',
 				'The saved GitHub credential is not available for this check.',
-				'Select a saved credential and check its configuration.',
+				$store_unavailable
+					? 'Check the credential sidecar and try again.'
+					: 'Select a saved credential and check its configuration.',
 				$exception
 			);
 		}
@@ -122,25 +142,29 @@ final readonly class Diagnostics implements ProviderDiagnostics {
 				ProviderDiagnosticResult::FAILED,
 				'gh.repository.credential_rejected',
 				'GitHub rejected the selected credential.',
-				'Check the credential and its expiry.'
+				'Check the credential and its expiry.',
+				$exception
 			),
 			403 => new ProviderDiagnosticResult(
 				ProviderDiagnosticResult::FAILED,
 				'gh.repository.denied',
 				'GitHub denied access to the selected repository.',
-				'Check the token permissions and organisation approval.'
+				'Check the token permissions and organisation approval.',
+				$exception
 			),
 			404 => new ProviderDiagnosticResult(
 				ProviderDiagnosticResult::FAILED,
 				'gh.repository.not_found',
 				'GitHub could not find the selected repository with this credential.',
-				'Check the repository name and credential repository access.'
+				'Check the repository name and credential repository access.',
+				$exception
 			),
 			429 => new ProviderDiagnosticResult(
 				ProviderDiagnosticResult::WARNING,
 				'gh.repository.rate_limited',
 				'GitHub rate-limited the repository check.',
-				'Try the check again after the rate limit resets.'
+				'Try the check again after the rate limit resets.',
+				$exception
 			),
 			default => $this->unavailable_result( 'gh.repository.unavailable', 'GitHub repository access could not be completed.', $exception ),
 		};

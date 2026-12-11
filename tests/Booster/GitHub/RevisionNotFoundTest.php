@@ -8,6 +8,7 @@ require_once __DIR__ . '/Support/RepositoryResolverWordPressFunctions.php';
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use RAN\BoosterGitHubProvider\V1\GitHubHttpClient;
 use RAN\BoosterGitHubProvider\V1\GitHubProvider;
 use RAN\BoosterGitHubProvider\V1\RepositoryBrowser;
 use RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError;
@@ -30,8 +31,6 @@ final class RevisionNotFoundTest extends TestCase {
 			'not found'           => array( 404, '[]', false ),
 			'redirect'            => array( 301, '[]', false ),
 			'not modified'        => array( 304, '[]', false ),
-			'rate limit'          => array( 429, '[]', false ),
-			'unavailable'         => array( 503, '[]', false ),
 			'malformed'           => array( 200, '[', false ),
 			'empty body'          => array( 200, '', false ),
 			'empty string'        => array( 200, '""', false ),
@@ -66,15 +65,26 @@ final class RevisionNotFoundTest extends TestCase {
 		$this->assert_requests( $ref );
 	}
 
-	public function test_transport_failure_of_probe_does_not_prove_revision_absence(): void {
-		$this->queue( $this->response( 404 ), new RepositoryResolverWpError( 'http_request_failed' ) );
-		try {
-			( new RepositoryBrowser( new RepositoryResolverSecretsStub() ) )->immutable_ref( 'owner/example', 'missing', '42' );
-			self::fail( 'A failed probe must not resolve a revision.' );
-		} catch ( RuntimeException $failure ) {
-			$this->assert_failure( $failure, false );
+	public function test_transient_and_auth_probe_failures_surface_their_real_cause_without_proving_revision_absence(): void {
+		foreach ( array(
+			'rejected credential' => array( $this->response( 401 ), 'credential_rejected', 401 ),
+			'rate limit'          => array( $this->response( 429 ), 'rate_limited', 429 ),
+			'unavailable'         => array( $this->response( 503 ), 'http_5xx', 503 ),
+			'transport'           => array( new RepositoryResolverWpError( 'http_request_failed' ), 'transport_other', null ),
+		) as $label => list( $probe, $expected_reason, $expected_status ) ) {
+			$this->queue( $this->response( 404 ), $probe );
+			try {
+				( new RepositoryBrowser( new RepositoryResolverSecretsStub() ) )->immutable_ref( 'owner/example', 'missing', '42' );
+				self::fail( 'A failed probe must not resolve a revision: ' . $label );
+			} catch ( RuntimeException $failure ) {
+				self::assertInstanceOf( ProviderRequestFailed::class, $failure, $label );
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried, $label );
+				self::assertSame( $expected_reason, $carried->reason, $label );
+				self::assertSame( $expected_status, $carried->http_status, $label );
+			}
+			self::assertCount( 3, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests(), $label );
 		}
-		self::assertCount( 3, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 	}
 
 	public function test_manual_archive_request_without_expected_branch_reports_missing_ref(): void {
@@ -167,7 +177,7 @@ final class RevisionNotFoundTest extends TestCase {
 				'reject_unsafe_urls'  => true,
 				'headers'             => array(
 					'Accept'               => 'application/vnd.github+json',
-					'X-GitHub-Api-Version' => RepositoryBrowser::API_VERSION,
+					'X-GitHub-Api-Version' => GitHubHttpClient::API_VERSION,
 					'User-Agent'           => 'RAN-Booster',
 					'Authorization'        => 'Bearer fixture-material',
 				),

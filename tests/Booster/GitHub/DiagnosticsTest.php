@@ -257,6 +257,58 @@ final class DiagnosticsTest extends TestCase {
 		self::assertSame( array(), $browser->repository_calls );
 	}
 
+	public function test_diagnostics_preserve_carried_provider_failure_retry_after_and_store_unavailable(): void {
+		$browser                       = $this->browser();
+		$browser->credential_result    = CredentialValidationResult::rate_limited(
+			new \RAN\RepositoryProvider\ProviderFailure( 'rate_limited_secondary', 403, retry_after: 120 )
+		);
+		$browser->repository_exception = new \RAN\RepositoryProvider\ProviderRequestFailed(
+			new \RAN\RepositoryProvider\ProviderFailure( 'rate_limited', 429, retry_after: 90 )
+		);
+		$request                       = new ProviderDiagnosticRequest(
+			'diagnostic-profile',
+			'RocketsAreNostalgic/ran-booster',
+			clock: static fn (): float => 100.0
+		);
+
+		$results = ( new Diagnostics( $browser ) )->diagnose( $request );
+
+		self::assertSame( 'gh.credential.rate_limited', $results[0]->code );
+		self::assertNotNull( $results[0]->failure );
+		$cred_failure = \RAN\RepositoryProvider\ProviderFailure::carried( $results[0]->failure );
+		self::assertNotNull( $cred_failure );
+		self::assertSame( 'rate_limited_secondary', $cred_failure->reason );
+		self::assertSame( 120, $cred_failure->retry_after );
+
+		self::assertSame( 'gh.repository.rate_limited', $results[1]->code );
+		self::assertSame( $browser->repository_exception, $results[1]->failure );
+		$repo_failure = \RAN\RepositoryProvider\ProviderFailure::carried( $results[1]->failure );
+		self::assertNotNull( $repo_failure );
+		self::assertSame( 'rate_limited', $repo_failure->reason );
+		self::assertSame( 90, $repo_failure->retry_after );
+
+		// credential_store_unavailable is preserved in both credential and repository diagnostics.
+		$store_browser                       = $this->browser();
+		$store_browser->credential_result    = CredentialValidationResult::unavailable(
+			new \RAN\RepositoryProvider\ProviderFailure( 'credential_store_unavailable' )
+		);
+		$store_browser->repository_exception = new \RAN\RepositoryProvider\ProviderRequestFailed(
+			new \RAN\RepositoryProvider\ProviderFailure( 'credential_store_unavailable' )
+		);
+		$store_results                       = ( new Diagnostics( $store_browser ) )->diagnose(
+			new ProviderDiagnosticRequest( 'diagnostic-profile', 'RocketsAreNostalgic/ran-booster', clock: static fn (): float => 100.0 )
+		);
+
+		self::assertSame( ProviderDiagnosticResult::WARNING, $store_results[0]->status );
+		self::assertSame( 'gh.credential.store_unavailable', $store_results[0]->code );
+		self::assertNotNull( $store_results[0]->failure );
+		self::assertSame( 'credential_store_unavailable', \RAN\RepositoryProvider\ProviderFailure::carried( $store_results[0]->failure )?->reason );
+
+		self::assertSame( ProviderDiagnosticResult::WARNING, $store_results[1]->status );
+		self::assertSame( 'gh.repository.credential_unavailable', $store_results[1]->code );
+		self::assertSame( $store_browser->repository_exception, $store_results[1]->failure );
+	}
+
 	private function browser(): DiagnosticsBrowserFixture {
 		return new DiagnosticsBrowserFixture();
 	}

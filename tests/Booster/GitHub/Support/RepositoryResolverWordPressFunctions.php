@@ -92,14 +92,24 @@ function wp_remote_retrieve_body( array $response ): string {
 
 /**
  * @param array<string, mixed> $response
+ * @return string|list<string>
  */
-function wp_remote_retrieve_header( array $response, string $header ): string {
+function wp_remote_retrieve_header( array $response, string $header ): string|array {
 	$headers = isset( $response['headers'] ) && is_array( $response['headers'] )
 		? $response['headers']
 		: array();
 
 	foreach ( $headers as $name => $value ) {
 		if ( is_string( $name ) && 0 === strcasecmp( $name, $header ) ) {
+			if ( is_array( $value ) ) {
+				$values = array();
+				foreach ( $value as $item ) {
+					if ( is_scalar( $item ) ) {
+						$values[] = (string) $item;
+					}
+				}
+				return $values;
+			}
 			return is_scalar( $value ) ? (string) $value : '';
 		}
 	}

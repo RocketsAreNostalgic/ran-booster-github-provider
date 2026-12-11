@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub;
 
+require_once __DIR__ . '/Support/RepositoryResolverWpError.php';
+
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RAN\BoosterGitHubProvider\V1\CredentialPolicy;
@@ -34,13 +36,24 @@ final class ClientConsolidationTest extends TestCase {
 			'401 credential rejected'       => array( 401, array(), 'credential_rejected', false ),
 			'403 permission denied'         => array( 403, array(), 'permission_denied', false ),
 			'403 primary rate limit'        => array( 403, array( 'headers' => array( 'X-RateLimit-Remaining' => '0' ) ), 'rate_limited', true ),
-			'403 secondary retry seconds'   => array( 403, array( 'headers' => array( 'Retry-After' => '120' ) ), 'rate_limited', true ),
-			'403 secondary retry http date' => array( 403, array( 'headers' => array( 'retry-after' => 'Wed, 21 Oct 2026 07:28:00 GMT' ) ), 'rate_limited', true ),
+			'403 secondary retry seconds'   => array( 403, array( 'headers' => array( 'Retry-After' => '120' ) ), 'rate_limited_secondary', true ),
+			'403 secondary retry http date' => array( 403, array( 'headers' => array( 'retry-after' => 'Wed, 21 Oct 2026 07:28:00 GMT' ) ), 'rate_limited_secondary', true ),
 			'403 malformed retry after'     => array( 403, array( 'headers' => array( 'retry-after' => 'soon' ) ), 'permission_denied', false ),
 			'404 not found'                 => array( 404, array(), 'not_found', false ),
 			'410 gone'                      => array( 410, array(), 'gone', false ),
 			'422 unprocessable'             => array( 422, array(), 'unprocessable', false ),
 			'429 rate limited'              => array( 429, array(), 'rate_limited', true ),
+			'429 secondary positive quota'  => array(
+				429,
+				array(
+					'headers' => array(
+						'X-RateLimit-Remaining' => '42',
+						'Retry-After'           => '60',
+					),
+				),
+				'rate_limited_secondary',
+				true,
+			),
 			'418 other 4xx'                 => array( 418, array(), 'http_4xx_other', false ),
 			'500 server error'              => array( 500, array(), 'http_5xx', false ),
 			'503 service unavailable'       => array( 503, array(), 'http_5xx', false ),
@@ -61,123 +74,99 @@ final class ClientConsolidationTest extends TestCase {
 		self::assertSame( $expected_rate_limited, RepositoryBrowser::is_rate_limited_response( $response, $status ) );
 	}
 
-	public function test_http_client_strips_authorization_on_redirect_and_enforces_host_allowlist(): void {
-		$canary     = 'ghp_redirect_consolidation_canary_1234567890';
+	public function test_http_client_executes_single_hop_guarded_requests_without_following_redirects(): void {
+		$canary     = 'ghp_single_hop_consolidation_canary_123456';
 		$observed   = array();
-		$responses  = array(
-			array(
-				'response' => array( 'code' => 302 ),
-				'headers'  => array( 'Location' => 'https://objects.githubusercontent.com/releases/pack.zip' ),
-				'body'     => '',
-			),
-			array(
-				'response' => array( 'code' => 200 ),
-				'headers'  => array(),
-				'body'     => 'zip-bytes',
-			),
-		);
 		$guard_hits = 0;
 
-		$headers = GitHubHttpClient::build_headers(
-			'application/octet-stream',
+		$headers                    = GitHubHttpClient::build_headers(
+			'application/vnd.github+json',
 			GitHubHttpClient::API_VERSION,
-			'RAN-Booster-Release-Deployments',
+			'RAN-Booster',
 			$canary
 		);
-		$args    = GitHubHttpClient::build_request_args( 15, $headers, 1024 );
-		$result  = GitHubHttpClient::send(
+		$args                       = GitHubHttpClient::build_request_args( 15, $headers, 1024 );
+		$args['redirection']        = 5;
+		$args['reject_unsafe_urls'] = false;
+
+		$result = GitHubHttpClient::send(
 			'GET',
-			'https://api.github.com/repos/owner/example/releases/assets/1',
+			'https://api.github.com/repos/owner/example',
 			$args,
-			static function ( string $method, string $url, #[\SensitiveParameter] array $request_args ) use ( &$observed, &$responses ): array {
+			static function ( string $method, string $url, #[\SensitiveParameter] array $request_args ) use ( &$observed ): array {
 				$observed[] = array(
 					'method' => $method,
 					'url'    => $url,
 					'args'   => $request_args,
 				);
-				$next       = array_shift( $responses );
-				self::assertIsArray( $next );
-				return $next;
-			},
-			static function () use ( &$guard_hits ): void {
-				++$guard_hits;
-			},
-			2,
-			array( 'objects.githubusercontent.com' )
-		);
-
-		self::assertSame( 200, $result['status'] );
-		self::assertSame( 'zip-bytes', $result['body'] );
-		self::assertFalse( $result['has_authorization'] );
-		self::assertFalse( $result['redirect_rejected'] );
-		self::assertSame( 4, $guard_hits );
-		self::assertCount( 2, $observed );
-		self::assertSame( 'Bearer ' . $canary, $observed[0]['args']['headers']['Authorization'] ?? null );
-		self::assertArrayNotHasKey( 'Authorization', $observed[1]['args']['headers'] );
-		self::assertSame( 0, $observed[0]['args']['redirection'] );
-		self::assertSame( 0, $observed[1]['args']['redirection'] );
-		self::assertTrue( $observed[0]['args']['reject_unsafe_urls'] );
-		self::assertTrue( $observed[1]['args']['reject_unsafe_urls'] );
-
-		$blocked = GitHubHttpClient::send(
-			'GET',
-			'https://api.github.com/repos/owner/example/releases/assets/1',
-			$args,
-			static function ( string $method, string $url, #[\SensitiveParameter] array $request_args ): array {
-				unset( $method, $url, $request_args );
-				return array(
-					'response' => array( 'code' => 302 ),
-					'headers'  => array( 'Location' => 'https://evil.example/pack.zip' ),
-					'body'     => '',
-				);
-			},
-			null,
-			2,
-			array( 'objects.githubusercontent.com' )
-		);
-		self::assertTrue( $blocked['redirect_rejected'] );
-
-		$exhausted_hops = 0;
-		$exhausted      = GitHubHttpClient::send(
-			'GET',
-			'https://api.github.com/repos/owner/example/releases/assets/1',
-			$args,
-			static function ( string $method, string $url, #[\SensitiveParameter] array $request_args ) use ( &$exhausted_hops ): array {
-				unset( $method, $url, $request_args );
-				++$exhausted_hops;
-				return array(
-					'response' => array( 'code' => 302 ),
-					'headers'  => array( 'Location' => 'https://objects.githubusercontent.com/releases/hop-' . $exhausted_hops . '.zip' ),
-					'body'     => '',
-				);
-			},
-			null,
-			2,
-			array( 'objects.githubusercontent.com' )
-		);
-		self::assertSame( 3, $exhausted_hops );
-		self::assertSame( 302, $exhausted['status'] );
-		self::assertTrue( $exhausted['redirect_rejected'] );
-		self::assertFalse( $exhausted['has_authorization'] );
-
-		$no_redirects = GitHubHttpClient::send(
-			'GET',
-			'https://api.github.com/repos/owner/example/releases/assets/1',
-			$args,
-			static function ( string $method, string $url, #[\SensitiveParameter] array $request_args ): array {
-				unset( $method, $url, $request_args );
 				return array(
 					'response' => array( 'code' => 302 ),
 					'headers'  => array( 'Location' => 'https://objects.githubusercontent.com/releases/pack.zip' ),
 					'body'     => '',
 				);
 			},
-			null,
-			0,
-			array()
+			static function () use ( &$guard_hits ): void {
+				++$guard_hits;
+			}
 		);
-		self::assertSame( 302, $no_redirects['status'] );
-		self::assertFalse( $no_redirects['redirect_rejected'] );
+
+		self::assertSame( 302, $result['status'] );
+		self::assertSame( '', $result['body'] );
+		self::assertFalse( $result['wp_error'] );
+		self::assertSame( 2, $guard_hits );
+		self::assertCount( 1, $observed );
+		self::assertSame( 'Bearer ' . $canary, $observed[0]['args']['headers']['Authorization'] ?? null );
+		self::assertSame( 0, $observed[0]['args']['redirection'] );
+		self::assertTrue( $observed[0]['args']['reject_unsafe_urls'] );
+		self::assertArrayNotHasKey( 'redirect_rejected', $result );
+		self::assertArrayNotHasKey( 'has_authorization', $result );
+	}
+
+	public function test_http_client_parses_duplicate_headers_http_date_retry_after_sso_and_transport_reasons(): void {
+		$now = 1_792_567_000;
+
+		// Trimmed numeric, oversized clamp, HTTP-date, past date, and duplicate headers.
+		self::assertSame( 120, GitHubHttpClient::rate_limit_retry_after( array( 'headers' => array( 'Retry-After' => ' 120 ' ) ), $now ) );
+		self::assertSame( 86400, GitHubHttpClient::rate_limit_retry_after( array( 'headers' => array( 'Retry-After' => '86401' ) ), $now ) );
+		self::assertSame( 86400, GitHubHttpClient::rate_limit_retry_after( array( 'headers' => array( 'Retry-After' => '999999999999999999999999' ) ), $now ) );
+		self::assertNull( GitHubHttpClient::rate_limit_retry_after( array( 'headers' => array( 'Retry-After' => '0' ) ), $now ) );
+		$future_date = gmdate( GitHubHttpClient::HTTP_DATE_FORMAT, $now + 185 );
+		self::assertSame( 185, GitHubHttpClient::rate_limit_retry_after( array( 'headers' => array( 'Retry-After' => ' ' . $future_date . ' ' ) ), $now ) );
+		$far_future = gmdate( GitHubHttpClient::HTTP_DATE_FORMAT, $now + 200000 );
+		self::assertSame( 86400, GitHubHttpClient::rate_limit_retry_after( array( 'headers' => array( 'Retry-After' => $far_future ) ), $now ) );
+		$past_date = gmdate( GitHubHttpClient::HTTP_DATE_FORMAT, $now - 30 );
+		self::assertNull( GitHubHttpClient::rate_limit_retry_after( array( 'headers' => array( 'Retry-After' => $past_date ) ), $now ) );
+		self::assertSame( 2000000000, GitHubHttpClient::rate_limit_reset_at( array( 'headers' => array( 'X-RateLimit-Reset' => ' 2000000000 ' ) ) ) );
+
+		// Array-valued duplicate headers are preserved instead of discarded.
+		$dup_scopes = array( 'headers' => array( 'x-oauth-scopes' => array( 'gist', 'admin:repo_hook' ) ) );
+		self::assertSame( 'gist, admin:repo_hook', GitHubHttpClient::response_header( $dup_scopes, 'x-oauth-scopes' ) );
+		$dup_retry = array( 'headers' => array( 'Retry-After' => array( '', '45', '90' ) ) );
+		self::assertSame( 90, GitHubHttpClient::rate_limit_retry_after( $dup_retry, $now ) );
+		$dup_zero = array( 'headers' => array( 'X-RateLimit-Remaining' => array( '5', '0' ) ) );
+		self::assertSame( 'rate_limited', GitHubHttpClient::classify_status( 403, $dup_zero ) );
+		$dup_identical = array( 'headers' => array( 'Retry-After' => array( '60', '60' ) ) );
+		self::assertSame( '60', GitHubHttpClient::response_header( $dup_identical, 'retry-after' ) );
+
+		// X-GitHub-SSO detection on 403 only.
+		$sso_response = array(
+			'headers' => array(
+				'X-GitHub-SSO' => 'required; url=https://github.com/orgs/acme/sso?authorization_request=secret_canary',
+			),
+		);
+		self::assertTrue( GitHubHttpClient::is_sso_required_response( $sso_response, 403 ) );
+		self::assertFalse( GitHubHttpClient::is_sso_required_response( $sso_response, 200 ) );
+		self::assertFalse( GitHubHttpClient::is_sso_required_response( array( 'headers' => array( 'X-GitHub-SSO' => 'partial-results; organizations=1' ) ), 403 ) );
+
+		// Transport classification for timeout, DNS, TLS, blocked_by_site, and fallback.
+		self::assertSame( 'blocked_by_site', GitHubHttpClient::transport_reason( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_request_not_executed' ) ) );
+		self::assertSame( 'http_timeout', GitHubHttpClient::transport_reason( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_request_timed_out' ) ) );
+		self::assertSame( 'http_timeout', GitHubHttpClient::transport_reason( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_request_failed', 'cURL error 28: Operation timed out after 15001 milliseconds' ) ) );
+		self::assertSame( 'dns_failed', GitHubHttpClient::transport_reason( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_dns_failed' ) ) );
+		self::assertSame( 'dns_failed', GitHubHttpClient::transport_reason( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_request_failed', 'cURL error 6: Could not resolve host: api.github.com' ) ) );
+		self::assertSame( 'tls_failed', GitHubHttpClient::transport_reason( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_tls_failed' ) ) );
+		self::assertSame( 'tls_failed', GitHubHttpClient::transport_reason( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_request_failed', 'cURL error 60: SSL certificate problem: unable to get local issuer certificate' ) ) );
+		self::assertSame( 'transport_other', GitHubHttpClient::transport_reason( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_request_failed' ) ) );
 	}
 
 	public function test_canonical_repository_identity_validator_is_shared_across_layers(): void {
