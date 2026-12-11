@@ -15,6 +15,8 @@ use RAN\RepositoryProvider\ProviderCode;
 use RAN\RepositoryProvider\ProviderCredentialStore;
 use RAN\RepositoryProvider\ProviderFailure;
 use RAN\RepositoryProvider\ProviderRequestFailed;
+use RAN\RepositoryProvider\RepositoryBranchListRequest;
+use RAN\RepositoryProvider\RepositoryBranchListResult;
 use RAN\RepositoryProvider\RepositoryBrowseMode;
 use RAN\RepositoryProvider\RepositoryBrowseRequest;
 use RAN\RepositoryProvider\RepositoryBrowseResult;
@@ -33,6 +35,7 @@ class RepositoryBrowser {
 	const PUBLIC_API_BASE  = 'https://api.github.com';
 	const API_VERSION      = '2022-11-28';
 	const PER_PAGE         = 30;
+	const BRANCH_PER_PAGE  = 100;
 	const HTTP_DATE_FORMAT = 'D, d M Y H:i:s \G\M\T';
 
 	private ProviderCredentialStore $credentials;
@@ -460,6 +463,91 @@ class RepositoryBrowser {
 			: $this->browse_accessible( $request );
 	}
 
+	public function list_branches( RepositoryBranchListRequest $request ): RepositoryBranchListResult {
+		$full_name = $this->validate_repository_name( $request->repository->locator );
+		$encoded   = $this->encode_repository_name( $full_name );
+		$headers   = $this->authenticated_request_headers( $request->repository->credential_id, $request->repository->private );
+
+		$item       = $this->browse_request(
+			self::PUBLIC_API_BASE . '/repos/' . $encoded,
+			$headers,
+			$request,
+			false
+		);
+		$descriptor = $this->descriptor_from_item( $item, $request->repository->credential_id );
+		if ( null === $descriptor || 0 !== strcasecmp( $full_name, $descriptor->locator ) ) {
+			$this->fail_request( 'response_invalid' );
+		}
+		if ( ! hash_equals( (string) $request->repository->provider_repository_id, $descriptor->provider_repository_id ) ) {
+			$this->fail_request( 'repository_identity_changed' );
+		}
+		$default_branch = GitReferenceSyntax::is_valid_named_reference( $descriptor->default_branch )
+			? $descriptor->default_branch
+			: null;
+
+		$branches          = array();
+		$seen              = array();
+		$had_invalid_items = false;
+
+		for ( $page = 1; ; ++$page ) {
+			if ( ! $request->has_capacity() ) {
+				return new RepositoryBranchListResult( $branches, $default_branch, RepositoryBranchListResult::LIMIT );
+			}
+
+			$url = self::PUBLIC_API_BASE
+				. '/repos/'
+				. $encoded
+				. '/branches?per_page=' . self::BRANCH_PER_PAGE . '&page=' . $page;
+			try {
+				$items = $this->browse_request( $url, $headers, $request, true );
+			} catch ( RuntimeException | InvalidArgumentException $exception ) {
+				$this->assert_operation?->__invoke();
+				if ( array() === $branches ) {
+					throw $exception;
+				}
+
+				return new RepositoryBranchListResult(
+					$branches,
+					$default_branch,
+					$this->partial_reason( (int) $exception->getCode(), $exception )
+				);
+			}
+
+			$item_count = count( $items );
+			foreach ( $items as $branch_item ) {
+				$name = is_array( $branch_item ) ? ( $branch_item['name'] ?? null ) : null;
+				if ( ! is_string( $name ) || ! GitReferenceSyntax::is_valid_named_reference( $name ) ) {
+					$had_invalid_items = true;
+					continue;
+				}
+
+				$key = ':' . $name;
+				if ( isset( $seen[ $key ] ) ) {
+					continue;
+				}
+
+				if ( RepositoryBranchListRequest::MAX_RESULTS <= count( $branches ) ) {
+					return new RepositoryBranchListResult( $branches, $default_branch, RepositoryBranchListResult::LIMIT );
+				}
+
+				$seen[ $key ] = true;
+				$branches[]   = $name;
+			}
+
+			if ( $item_count < self::BRANCH_PER_PAGE ) {
+				return new RepositoryBranchListResult(
+					$branches,
+					$default_branch,
+					$had_invalid_items ? RepositoryBranchListResult::PROVIDER : null
+				);
+			}
+
+			if ( RepositoryBranchListRequest::MAX_RESULTS <= count( $branches ) ) {
+				return new RepositoryBranchListResult( $branches, $default_branch, RepositoryBranchListResult::LIMIT );
+			}
+		}
+	}
+
 	private function browse_accessible( RepositoryBrowseRequest $request ): RepositoryBrowseResult {
 		$credential_id = (string) $request->get_credential_id();
 		$credential    = $this->read_credential_material( $credential_id );
@@ -583,7 +671,7 @@ class RepositoryBrowser {
 	 * @param array<string, string> $headers
 	 * @return array<array-key,mixed>
 	 */
-	private function browse_request( string $url, #[\SensitiveParameter] array $headers, RepositoryBrowseRequest $request, bool $expect_list = false ): array {
+	private function browse_request( string $url, #[\SensitiveParameter] array $headers, RepositoryBrowseRequest|RepositoryBranchListRequest $request, bool $expect_list = false ): array {
 		$response = $this->guarded_get(
 			$url,
 			GitHubHttpClient::build_request_args(
@@ -646,6 +734,10 @@ class RepositoryBrowser {
 
 		$this->sort_repositories( $repositories );
 
+		return new RepositoryBrowseResult( $repositories, $this->partial_reason( $status, $exception ) );
+	}
+
+	private function partial_reason( int $status, ?\Throwable $exception = null ): string {
 		$reason = match ( $status ) {
 			401, 403 => RepositoryBrowseResult::AUTHORIZATION,
 			429 => RepositoryBrowseResult::RATE_LIMIT,
@@ -665,7 +757,7 @@ class RepositoryBrowser {
 			}
 		}
 
-		return new RepositoryBrowseResult( $repositories, $reason );
+		return $reason;
 	}
 
 	/** @return array<string, mixed>|null */

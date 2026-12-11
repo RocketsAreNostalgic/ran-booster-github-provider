@@ -14,9 +14,12 @@ use RAN\BoosterGitHubProvider\V1\RepositoryBrowser;
 use RAN\RepositoryProvider\ProviderCode;
 use RAN\RepositoryProvider\ProviderFailure;
 use RAN\RepositoryProvider\ProviderRequestFailed;
+use RAN\RepositoryProvider\RepositoryBranchListRequest;
+use RAN\RepositoryProvider\RepositoryBranchListResult;
 use RAN\RepositoryProvider\RepositoryBrowseRequest;
 use RAN\RepositoryProvider\RepositoryBrowseResult;
 use RAN\RepositoryProvider\RepositoryLookupRequest;
+use RAN\RepositoryProvider\RepositoryReference;
 use RuntimeException;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\EmptyAuthenticatedWebhookDeliveryEvidenceReader;
 use RAN\BoosterGitHubProvider\V1\Tests\Booster\GitHub\Support\RepositoryResolverSecretsStub;
@@ -1281,6 +1284,199 @@ final class RepositoryResolverTest extends TestCase {
 			self::assertSame( 'The saved GitHub credential is not available for this check.', $results[1]->message );
 			self::assertNotNull( $results[1]->failure );
 			self::assertSame( array(), \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+		}
+	}
+
+	public function test_list_branches_supports_public_private_and_empty_repositories(): void {
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response( false, '987654321' ),
+				$this->response(
+					200,
+					array(
+						array( 'name' => 'main' ),
+						array( 'name' => 'develop' ),
+					)
+				),
+			)
+		);
+		$secrets  = new RepositoryResolverSecretsStub( array( 'private-profile' => self::TOKEN ) );
+		$provider = $this->provider( $secrets );
+		$public   = $provider->list_branches(
+			new RepositoryBranchListRequest( new RepositoryReference( 'RocketsAreNostalgic/example-plugin', '987654321', false, null ) )
+		);
+
+		self::assertSame( array( 'main', 'develop' ), $public->branches );
+		self::assertSame( 'main', $public->default_branch );
+		self::assertTrue( $public->is_default( 'main' ) );
+		self::assertFalse( $public->is_partial() );
+		self::assertSame( array(), $secrets->lookups );
+		$requests = \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests();
+		self::assertCount( 2, $requests );
+		self::assertSame( 'https://api.github.com/repos/RocketsAreNostalgic/example-plugin', $requests[0]['url'] );
+		self::assertSame( 'https://api.github.com/repos/RocketsAreNostalgic/example-plugin/branches?per_page=100&page=1', $requests[1]['url'] );
+		self::assertArrayNotHasKey( 'Authorization', $requests[0]['arguments']['headers'] );
+		self::assertArrayNotHasKey( 'Authorization', $requests[1]['arguments']['headers'] );
+
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response( true, '987654321' ),
+				$this->response( 200, array() ),
+			)
+		);
+		$private_empty = $provider->list_branches(
+			new RepositoryBranchListRequest( new RepositoryReference( 'RocketsAreNostalgic/example-plugin', '987654321', true, 'private-profile' ) )
+		);
+
+		self::assertSame( array(), $private_empty->branches );
+		self::assertSame( 'main', $private_empty->default_branch );
+		self::assertFalse( $private_empty->is_partial() );
+		self::assertSame( array( 'private-profile' ), $secrets->lookups );
+		foreach ( \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() as $request ) {
+			self::assertSame( 'Bearer ' . self::TOKEN, $request['arguments']['headers']['Authorization'] );
+			self::assertStringNotContainsString( self::TOKEN, $request['url'] );
+		}
+	}
+
+	public function test_list_branches_paginates_deduplicates_and_distinguishes_exact_200_from_truncated_200(): void {
+		$make_branches = static function ( int $start, int $count ): array {
+			$items = array();
+			for ( $i = $start; $i < $start + $count; ++$i ) {
+				$items[] = array( 'name' => 'branch-' . $i );
+			}
+			return $items;
+		};
+		$browser       = new RepositoryBrowser( new RepositoryResolverSecretsStub() );
+		$reference     = new RepositoryReference( 'RocketsAreNostalgic/example-plugin', '987654321', false, null );
+
+		// Exact 200 across 3 pages where page 2 has 10 duplicates and page 3 has 10 remaining (< 100): not partial.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response(),
+				$this->response( 200, $make_branches( 1, 100 ) ),
+				$this->response( 200, array_merge( $make_branches( 1, 10 ), $make_branches( 101, 90 ) ) ),
+				$this->response( 200, $make_branches( 191, 10 ) ),
+			)
+		);
+		$exact = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+		self::assertCount( 200, $exact->branches );
+		self::assertFalse( $exact->is_partial() );
+		self::assertNull( $exact->partial_reason );
+		self::assertCount( 4, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+
+		// Two full 100-item pages hitting 200 indicates possible continuation -> LIMIT without a third branch call.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response(),
+				$this->response( 200, $make_branches( 1, 100 ) ),
+				$this->response( 200, $make_branches( 101, 100 ) ),
+			)
+		);
+		$full_pages = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+		self::assertCount( 200, $full_pages->branches );
+		self::assertTrue( $full_pages->is_partial() );
+		self::assertSame( RepositoryBranchListResult::LIMIT, $full_pages->partial_reason );
+		self::assertCount( 3, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+
+		// A 201st unique branch on a short final page truncates at 200 with LIMIT.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response(),
+				$this->response( 200, $make_branches( 1, 100 ) ),
+				$this->response( 200, array_merge( $make_branches( 1, 10 ), $make_branches( 101, 90 ) ) ),
+				$this->response( 200, $make_branches( 191, 11 ) ),
+			)
+		);
+		$overflow = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+		self::assertCount( 200, $overflow->branches );
+		self::assertSame( RepositoryBranchListResult::LIMIT, $overflow->partial_reason );
+	}
+
+	public function test_list_branches_rejects_identity_change_and_page_one_failure_and_maps_partial_failures(): void {
+		$browser   = new RepositoryBrowser( new RepositoryResolverSecretsStub() );
+		$reference = new RepositoryReference( 'RocketsAreNostalgic/example-plugin', '987654321', false, null );
+
+		// Identity change fails before listing branches.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array( $this->repository_identity_response( false, '111111111' ) )
+		);
+		try {
+			$browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+			self::fail( 'Changed repository identity must reject branch listing.' );
+		} catch ( ProviderRequestFailed $failure ) {
+			self::assertSame( 'repository_identity_changed', $failure->failure->reason );
+			self::assertCount( 1, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+		}
+
+		// Page-1 failure rethrows instead of returning an empty partial result.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_identity_response(),
+				$this->error_response( 429, array( 'Retry-After' => '60' ) ),
+			)
+		);
+		try {
+			$browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+			self::fail( 'Page-1 branch failure must rethrow.' );
+		} catch ( ProviderRequestFailed $failure ) {
+			self::assertSame( 'rate_limited', $failure->failure->reason );
+			self::assertSame( 60, $failure->failure->retry_after );
+		}
+
+		// Invalid items are skipped and flagged as PROVIDER; invalid default_branch becomes null.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->response(
+					200,
+					array(
+						'id'             => '987654321',
+						'full_name'      => 'RocketsAreNostalgic/example-plugin',
+						'private'        => false,
+						'default_branch' => 'invalid branch',
+					)
+				),
+				$this->response(
+					200,
+					array(
+						array( 'name' => 'main' ),
+						array( 'name' => 'bad..branch' ),
+						array( 'missing' => true ),
+					)
+				),
+			)
+		);
+		$skipped = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+		self::assertSame( array( 'main' ), $skipped->branches );
+		self::assertNull( $skipped->default_branch );
+		self::assertSame( RepositoryBranchListResult::PROVIDER, $skipped->partial_reason );
+
+		// Page 2+ failures return partial results with exact mapped reasons.
+		$first_page = array();
+		for ( $i = 1; $i <= 100; ++$i ) {
+			$first_page[] = array( 'name' => 'branch-' . $i );
+		}
+		foreach ( array(
+			array( $this->error_response( 429, array() ), RepositoryBranchListResult::RATE_LIMIT ),
+			array( $this->error_response( 401, array() ), RepositoryBranchListResult::AUTHORIZATION ),
+			array( $this->error_response( 503, array() ), RepositoryBranchListResult::PROVIDER ),
+			array(
+				array(
+					'response' => array( 'code' => 200 ),
+					'body'     => str_repeat( 'x', RepositoryBranchListRequest::PER_RESPONSE_BYTES + 1 ),
+				),
+				RepositoryBranchListResult::LIMIT,
+			),
+		) as [ $second_page, $expected_reason ] ) {
+			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+				array(
+					$this->repository_identity_response(),
+					$this->response( 200, $first_page ),
+					$second_page,
+				)
+			);
+			$partial = $browser->list_branches( new RepositoryBranchListRequest( $reference ) );
+			self::assertCount( 100, $partial->branches );
+			self::assertSame( $expected_reason, $partial->partial_reason );
 		}
 	}
 

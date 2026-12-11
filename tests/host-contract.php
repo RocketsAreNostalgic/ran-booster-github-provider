@@ -12,11 +12,20 @@ use RAN\RepositoryProvider\ProviderMetadata;
 use RAN\RepositoryProvider\ProviderRegistrationContext;
 use RAN\RepositoryProvider\ProviderRegistry;
 use RAN\RepositoryProvider\ProviderRequestFailed;
+use RAN\RepositoryProvider\RepositoryBranchLister;
+use RAN\RepositoryProvider\RepositoryBranchListRequest;
+use RAN\RepositoryProvider\RepositoryBranchListResult;
 use RAN\RepositoryProvider\RepositoryDescriptor;
 use RAN\RepositoryProvider\RepositoryLookupRequest;
 use RAN\RepositoryProvider\RepositoryProvider;
+use RAN\RepositoryProvider\RepositoryReference;
+use RAN\RepositoryProvider\RepositoryReleaseAcquisitionRejected;
 use RAN\RepositoryProvider\RepositoryReleaseArtifact;
 use RAN\RepositoryProvider\RepositoryReleaseArtifactCustody;
+use RAN\RepositoryProvider\RepositoryReleaseCandidate;
+use RAN\RepositoryProvider\RepositoryReleaseInspection;
+use RAN\RepositoryProvider\RepositoryReleaseOneShotAcquirer;
+use RAN\RepositoryProvider\RepositoryReleaseOneShotAcquisition;
 use RAN\RepositoryProvider\RepositoryWebhookLifecycle;
 use RAN\RepositoryProvider\RepositoryWebhookOperationResult;
 
@@ -87,6 +96,21 @@ $contracts = array(
 		'get_provider_diagnostics' => array( array(), ProviderDiagnostics::class ),
 		'resolve_repository'       => array( array( array( 'request', RepositoryLookupRequest::class ) ), RepositoryDescriptor::class ),
 		'prepare_archive'          => array( array( array( 'request', ArchiveRequest::class ) ), PreparedArchive::class ),
+	),
+	RepositoryBranchLister::class           => array(
+		'list_branches' => array( array( array( 'request', RepositoryBranchListRequest::class ) ), RepositoryBranchListResult::class ),
+	),
+	RepositoryReleaseOneShotAcquirer::class => array(
+		'acquire_release_one_shot' => array(
+			array(
+				array( 'package_type', 'string' ),
+				array( 'repository', RepositoryReference::class ),
+				array( 'provider_release_id', 'string' ),
+				array( 'tag', 'string' ),
+				array( 'channel', 'string' ),
+			),
+			RepositoryReleaseOneShotAcquisition::class,
+		),
 	),
 	RepositoryReleaseArtifact::class        => array(
 		'discard'         => array( array(), 'bool' ),
@@ -194,6 +218,74 @@ if ( ! class_exists( ProviderFailure::class )
 		$parameter = $parameters[ array_key_last( $parameters ) ];
 		if ( ! $property->isPublic() || ran_booster_github_provider_type_name( $property->getType() ) !== $contract[2] || $parameter->getName() !== $contract[1] || ! $parameter->isDefaultValueAvailable() || $parameter->getDefaultValue() !== $contract[3] ) {
 			throw new RuntimeException( 'Historical archive host contract is unavailable.' );
+		}
+	}
+
+	foreach ( array( RepositoryBranchLister::class, RepositoryReleaseOneShotAcquirer::class ) as $capability ) {
+		if ( ! ( new ReflectionClass( $capability ) )->isSubclassOf( ProviderCapability::class ) ) {
+			throw new RuntimeException( 'Required API 15 capability is not a ProviderCapability.' );
+		}
+	}
+
+	if ( ! class_exists( RepositoryReleaseOneShotAcquisition::class ) ) {
+		throw new RuntimeException( 'One-shot acquisition result contract is unavailable.' );
+	}
+	$one_shot_params = ( new ReflectionMethod( RepositoryReleaseOneShotAcquisition::class, '__construct' ) )->getParameters();
+	if ( 2 !== count( $one_shot_params )
+		|| 'inspection' !== $one_shot_params[0]->getName()
+		|| RepositoryReleaseInspection::class !== ran_booster_github_provider_type_name( $one_shot_params[0]->getType() )
+		|| 'artifact' !== $one_shot_params[1]->getName()
+		|| RepositoryReleaseArtifact::class !== ran_booster_github_provider_type_name( $one_shot_params[1]->getType() ) ) {
+		throw new RuntimeException( 'One-shot acquisition constructor contract is unavailable.' );
+	}
+	foreach ( array(
+		'inspection' => RepositoryReleaseInspection::class,
+		'artifact'   => RepositoryReleaseArtifact::class,
+	) as $name => $type ) {
+		$property = new ReflectionProperty( RepositoryReleaseOneShotAcquisition::class, $name );
+		if ( ! $property->isPublic() || ! $property->isReadOnly() || ran_booster_github_provider_type_name( $property->getType() ) !== $type ) {
+			throw new RuntimeException( 'One-shot acquisition result property contract is unavailable.' );
+		}
+	}
+
+	$incompatible_method = new ReflectionMethod( RepositoryReleaseAcquisitionRejected::class, 'incompatible' );
+	$incompatible_params = $incompatible_method->getParameters();
+	if ( ! $incompatible_method->isPublic()
+		|| ! $incompatible_method->isStatic()
+		|| 2 !== count( $incompatible_params )
+		|| 'detail' !== $incompatible_params[0]->getName()
+		|| '?string' !== ran_booster_github_provider_type_name( $incompatible_params[0]->getType() )
+		|| ! $incompatible_params[0]->isDefaultValueAvailable()
+		|| null !== $incompatible_params[0]->getDefaultValue()
+		|| 'failure' !== $incompatible_params[1]->getName()
+		|| '?' . ProviderFailure::class !== ran_booster_github_provider_type_name( $incompatible_params[1]->getType() )
+		|| ! $incompatible_params[1]->isDefaultValueAvailable()
+		|| null !== $incompatible_params[1]->getDefaultValue()
+		|| ! in_array( ran_booster_github_provider_type_name( $incompatible_method->getReturnType() ), array( 'self', RepositoryReleaseAcquisitionRejected::class ), true ) ) {
+		throw new RuntimeException( 'One-shot acquisition incompatible rejection contract is unavailable.' );
+	}
+
+	foreach ( array( RepositoryReleaseCandidate::class, RepositoryReleaseInspection::class ) as $value_class ) {
+		$constructor = new ReflectionMethod( $value_class, '__construct' );
+		$parameters  = $constructor->getParameters();
+		$count       = count( $parameters );
+		if ( $count < 2 ) {
+			throw new RuntimeException( 'Release immutability constructor contract is unavailable.' );
+		}
+		foreach ( array(
+			$count - 2 => 'publication_immutable',
+			$count - 1 => 'provenance_verified',
+		) as $index => $field ) {
+			$property  = new ReflectionProperty( $value_class, $field );
+			$parameter = $parameters[ $index ];
+			if ( ! $property->isPublic()
+				|| ran_booster_github_provider_type_name( $property->getType() ) !== '?bool'
+				|| $parameter->getName() !== $field
+				|| ran_booster_github_provider_type_name( $parameter->getType() ) !== '?bool'
+				|| ! $parameter->isDefaultValueAvailable()
+				|| null !== $parameter->getDefaultValue() ) {
+				throw new RuntimeException( 'Release immutability host contract is unavailable.' );
+			}
 		}
 	}
 } )();

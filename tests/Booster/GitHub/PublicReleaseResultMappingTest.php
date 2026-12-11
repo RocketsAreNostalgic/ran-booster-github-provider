@@ -832,6 +832,201 @@ final class PublicReleaseResultMappingTest extends TestCase {
 		}
 	}
 
+	public function test_one_shot_acquisition_maps_envelopes_failures_rate_limits_and_cleanup(): void {
+		$repository = new RepositoryReference( 'owner/example', '123456789', false, null );
+
+		// Success with opt-in sixth rejection => null key and assurance_facts immutability flags.
+		$path     = $this->archive();
+		$artifact = new PublicReleaseArtifactFixture( $path );
+		$facts    = $this->facts() + array(
+			'assurance_facts' => array(
+				'publication_immutable' => true,
+				'provenance_verified'   => false,
+			),
+		);
+		$source   = new PublicReleaseSourceFixture(
+			$this->listing(),
+			array(),
+			$this->envelope(
+				true,
+				'release_acquired',
+				array(
+					'inspection' => $facts,
+					'artifact'   => $artifact,
+				),
+				'retained'
+			) + array( 'rejection' => null )
+		);
+		$acquired = $this->provider( $source )->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+		self::assertSame( 1, $source->acquire_calls );
+		self::assertNull( $source->last_acquire_fingerprint );
+		self::assertTrue( $acquired->inspection->publication_immutable );
+		self::assertFalse( $acquired->inspection->provenance_verified );
+		self::assertTrue( $acquired->artifact->discard() );
+
+		// release_changed maps to CHANGED (distinct from two-step acquire_release).
+		try {
+			$this->provider( new PublicReleaseSourceFixture( array(), array(), $this->envelope( false, 'release_changed', null, 'complete' ) ) )
+				->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'One-shot release_changed must throw CHANGED.' );
+		} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+			self::assertSame( RepositoryReleaseAcquisitionRejected::CHANGED, $rejection->reason );
+		}
+
+		// package_incompatible carries detail and ProviderFailure for package_asset_missing / package_asset_ambiguous.
+		foreach ( array(
+			'no_package_zip'        => 'package_asset_missing',
+			'multiple_package_zips' => 'package_asset_ambiguous',
+		) as $reason => $expected ) {
+			$envelope = $this->envelope( false, 'package_incompatible', null, 'complete' ) + array(
+				'rejection' => array(
+					'reason' => $reason,
+					'detail' => null,
+				),
+			);
+			try {
+				$this->provider( new PublicReleaseSourceFixture( array(), array(), $envelope ) )
+					->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+				self::fail( 'One-shot package_incompatible must reject.' );
+			} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+				self::assertSame( RepositoryReleaseAcquisitionRejected::INCOMPATIBLE, $rejection->reason );
+				self::assertSame( $expected, $rejection->detail );
+				self::assertSame( $expected, ProviderFailure::carried( $rejection )?->reason );
+			}
+		}
+
+		// rate_limited carries retry_after and release_updater.rate_limited source_code.
+		$rate_limited                = $this->envelope( false, 'rate_limited', null, 'complete' );
+		$rate_limited['retry_after'] = 45;
+		try {
+			$this->provider( new PublicReleaseSourceFixture( array(), array(), $rate_limited ) )
+				->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'One-shot rate_limited must throw RepositoryReleaseReadUnavailable.' );
+		} catch ( RepositoryReleaseReadUnavailable $failure ) {
+			self::assertSame( 'GitHub release acquisition is rate limited.', $failure->getMessage() );
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'rate_limited', $carried->reason );
+			self::assertSame( 45, $carried->retry_after );
+			self::assertSame( 'release_updater.rate_limited', $carried->source_code );
+		}
+
+		// cleanup_status => failed throws CLEANUP_FAILED.
+		try {
+			$this->provider( new PublicReleaseSourceFixture( array(), array(), $this->envelope( false, 'package_incompatible', null, 'failed' ) ) )
+				->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+			self::fail( 'One-shot failed cleanup must throw CLEANUP_FAILED.' );
+		} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+			self::assertSame( RepositoryReleaseAcquisitionRejected::CLEANUP_FAILED, $rejection->reason );
+		}
+
+		// Malformed fingerprint in one-shot evidence discards artifact and returns 502.
+		$bad_path     = $this->archive();
+		$bad_artifact = new PublicReleaseArtifactFixture( $bad_path );
+		try {
+			try {
+				$this->provider(
+					new PublicReleaseSourceFixture(
+						array(),
+						array(),
+						$this->envelope(
+							true,
+							'release_acquired',
+							array(
+								'inspection' => array_replace( $this->facts(), array( 'fingerprint' => 'v1:' . str_repeat( 'b', 64 ) ) ),
+								'artifact'   => $bad_artifact,
+							),
+							'retained'
+						)
+					)
+				)->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+				self::fail( 'Malformed one-shot fingerprint must fail closed.' );
+			} catch ( \RuntimeException $failure ) {
+				self::assertSame( 502, $failure->getCode() );
+				self::assertSame( 'GitHub returned invalid release acquisition evidence.', $failure->getMessage() );
+			}
+			self::assertSame( 1, $bad_artifact->discard_calls );
+			self::assertFileDoesNotExist( $bad_path );
+		} finally {
+			if ( is_file( $bad_path ) ) {
+				unlink( $bad_path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Exact temporary structural-artifact fixture fallback cleanup.
+			}
+		}
+	}
+
+	public function test_malformed_immutability_or_provenance_evidence_fails_closed_across_release_reads(): void {
+		$repository = new RepositoryReference( 'owner/example', '123456789', false, null );
+
+		// Non-bool publication_immutable or provenance_verified on listing fails as 502.
+		foreach ( array(
+			array( 'publication_immutable' => 'yes' ),
+			array( 'provenance_verified' => 1 ),
+		) as $bad_candidate_fields ) {
+			$listing                            = $this->listing();
+			$listing['value']['candidates'][0] += $bad_candidate_fields;
+			try {
+				$this->provider( new PublicReleaseSourceFixture( $listing, array(), array() ) )
+					->list_release_candidates( 'plugin', $repository, 'stable' );
+				self::fail( 'Non-boolean candidate immutability fields must fail closed.' );
+			} catch ( \RuntimeException $failure ) {
+				self::assertSame( 502, $failure->getCode() );
+				self::assertSame( 'GitHub returned invalid release candidates.', $failure->getMessage() );
+			}
+		}
+
+		// Non-array assurance_facts or non-bool flags fail inspection and one-shot acquisition (discarding artifact).
+		foreach ( array(
+			'not-an-array',
+			array( 'publication_immutable' => 'true' ),
+			array( 'publication_immutable' => null ),
+			array( 'provenance_verified' => 0 ),
+			array( 'provenance_verified' => null ),
+		) as $bad_assurance ) {
+			$bad_facts = $this->facts() + array( 'assurance_facts' => $bad_assurance );
+			$path      = $this->archive();
+			$artifact  = new PublicReleaseArtifactFixture( $path );
+			$provider  = $this->provider(
+				new PublicReleaseSourceFixture(
+					$this->listing(),
+					$this->envelope( true, 'release_inspected', $bad_facts, 'complete' ),
+					$this->envelope(
+						true,
+						'release_acquired',
+						array(
+							'inspection' => $bad_facts,
+							'artifact'   => $artifact,
+						),
+						'retained'
+					)
+				)
+			);
+
+			try {
+				$provider->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+				self::fail( 'Malformed assurance_facts must fail inspection closed.' );
+			} catch ( \RuntimeException $failure ) {
+				self::assertSame( 502, $failure->getCode() );
+				self::assertSame( 'GitHub returned invalid release inspection evidence.', $failure->getMessage() );
+			}
+
+			try {
+				try {
+					$provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+					self::fail( 'Malformed assurance_facts must fail one-shot acquisition closed.' );
+				} catch ( \RuntimeException $failure ) {
+					self::assertSame( 502, $failure->getCode() );
+					self::assertSame( 'GitHub returned invalid release acquisition evidence.', $failure->getMessage() );
+				}
+				self::assertSame( 1, $artifact->discard_calls );
+				self::assertFileDoesNotExist( $path );
+			} finally {
+				if ( is_file( $path ) ) {
+					unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Exact temporary structural-artifact fixture fallback cleanup.
+				}
+			}
+		}
+	}
+
 	private function provider( PublicReleaseSourceFixture $source ): GitHubProvider {
 		return GitHubProvider::create( new RepositoryResolverSecretsStub(), new EmptyAuthenticatedWebhookDeliveryEvidenceReader(), new PublicReleaseRegistrarFixture( $source ) ); }
 	/**
@@ -908,9 +1103,10 @@ final class PublicReleaseRegistrarFixture {
 }
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- This concrete public-artifact test double belongs beside the custody or mapping contract it exercises.
 final class PublicReleaseSourceFixture {
-	public int $list_calls    = 0;
-	public int $inspect_calls = 0;
-	public int $acquire_calls = 0;
+	public int $list_calls                   = 0;
+	public int $inspect_calls                = 0;
+	public int $acquire_calls                = 0;
+	public ?string $last_acquire_fingerprint = null;
 	/**
 	 * @param array<array-key,mixed> $acquire
 	 * @param array<array-key,mixed> $inspect
@@ -935,9 +1131,10 @@ final class PublicReleaseSourceFixture {
 	/**
 	 * @return array<array-key,mixed>
 	 */
-	// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Structural release-source fixture preserves the public acquisition signature.
-	public function acquire( string $id, string $tag, string $fingerprint ): array {
+	// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundBeforeLastUsed -- Structural release-source fixture preserves the public acquisition signature.
+	public function acquire( string $id, string $tag, ?string $fingerprint = null ): array {
 		++$this->acquire_calls;
+		$this->last_acquire_fingerprint = $fingerprint;
 		return $this->acquire; }
 }
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- This concrete public-artifact test double belongs beside the custody or mapping contract it exercises.

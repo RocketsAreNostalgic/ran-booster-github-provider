@@ -29,6 +29,9 @@ use RAN\RepositoryProvider\ProviderFailure;
 use RAN\RepositoryProvider\ProviderMetadata;
 use RAN\RepositoryProvider\ProviderWebhookPolicy;
 use RAN\RepositoryProvider\PublicRepositoryBrowseMetadata;
+use RAN\RepositoryProvider\RepositoryBranchLister;
+use RAN\RepositoryProvider\RepositoryBranchListRequest;
+use RAN\RepositoryProvider\RepositoryBranchListResult;
 use RAN\RepositoryProvider\RepositoryBrowseRequest;
 use RAN\RepositoryProvider\RepositoryBrowseResult;
 use RAN\RepositoryProvider\RepositoryDescriptor;
@@ -48,6 +51,8 @@ use RAN\RepositoryProvider\RepositoryReleaseInspector;
 use RAN\RepositoryProvider\RepositoryReleaseMetadata;
 use RAN\RepositoryProvider\RepositoryReleaseNativeTarget;
 use RAN\RepositoryProvider\RepositoryReleaseNativeTargets;
+use RAN\RepositoryProvider\RepositoryReleaseOneShotAcquirer;
+use RAN\RepositoryProvider\RepositoryReleaseOneShotAcquisition;
 use RAN\RepositoryProvider\RepositoryReleaseReadUnavailable;
 use RAN\RepositoryProvider\RepositoryWebhookLifecycle;
 use RAN\RepositoryProvider\RepositoryWebhookOperationResult;
@@ -58,7 +63,7 @@ use RAN\RepositoryProvider\WebhookNormalizer as WebhookNormalizerContract;
 use RAN\RepositoryProvider\WebhookRequest;
 use RuntimeException;
 
-final class GitHubProvider implements RepositoryProvider, RepositoryPathInspector, CredentialValidator, CredentialedPublicRepositoryBrowser, WebhookNormalizerContract, ProviderCredentialPolicySupplier, RepositoryWebhookSettingsLink, RepositoryWebhookLifecycle, RepositoryReleaseMetadata, RepositoryReleaseCandidateListing, RepositoryReleaseInspector, RepositoryReleaseAcquirer, RepositoryReleaseNativeTargets {
+final class GitHubProvider implements RepositoryProvider, RepositoryPathInspector, CredentialValidator, CredentialedPublicRepositoryBrowser, RepositoryBranchLister, WebhookNormalizerContract, ProviderCredentialPolicySupplier, RepositoryWebhookSettingsLink, RepositoryWebhookLifecycle, RepositoryReleaseMetadata, RepositoryReleaseCandidateListing, RepositoryReleaseInspector, RepositoryReleaseAcquirer, RepositoryReleaseOneShotAcquirer, RepositoryReleaseNativeTargets {
 	private ProviderMetadata $metadata;
 	private ProviderCredentialStore $credentials;
 	private RepositoryBrowser $browser;
@@ -253,6 +258,12 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 
 	public function browse_repositories( RepositoryBrowseRequest $request ): RepositoryBrowseResult {
 		return $this->browser->browse( $request );
+	}
+
+	public function list_branches( RepositoryBranchListRequest $request ): RepositoryBranchListResult {
+		$this->assert_operation?->__invoke();
+
+		return $this->browser->list_branches( $request );
 	}
 
 	public function get_public_repository_browse_metadata(): PublicRepositoryBrowseMetadata {
@@ -487,6 +498,12 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 					throw new InvalidArgumentException( 'The repository release candidate is invalid.' );
 				}
 			}
+			if ( ( array_key_exists( 'publication_immutable', $release ) && ! is_bool( $release['publication_immutable'] ) && null !== $release['publication_immutable'] )
+				|| ( array_key_exists( 'provenance_verified', $release ) && ! is_bool( $release['provenance_verified'] ) && null !== $release['provenance_verified'] ) ) {
+				throw new RuntimeException( 'GitHub returned invalid release candidates.', 502 );
+			}
+			$publication_immutable                   = $release['publication_immutable'] ?? null;
+			$provenance_verified                     = $release['provenance_verified'] ?? null;
 			[ $artifact_identity, $artifact_sha256 ] = $this->artifact_evidence( $release );
 			$candidates[]                            = new RepositoryReleaseCandidate(
 				$release['release_identity'],
@@ -496,7 +513,9 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				$release['published_at'],
 				$release['expected_asset_names'],
 				$artifact_identity,
-				$artifact_sha256
+				$artifact_sha256,
+				$publication_immutable,
+				$provenance_verified
 			);
 		}
 
@@ -593,8 +612,9 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			if ( ! is_string( $actual_repository_id ) || ! $this->bounded_opaque_value( $actual_repository_id, 191 ) ) {
 				throw new RuntimeException();
 			}
-			[ $artifact_identity, $artifact_sha256 ] = $this->artifact_evidence( $facts );
-			$inspection                              = new RepositoryReleaseInspection(
+			[ $artifact_identity, $artifact_sha256 ]         = $this->artifact_evidence( $facts );
+			[ $publication_immutable, $provenance_verified ] = $this->immutability_evidence( $facts );
+			$inspection                                      = new RepositoryReleaseInspection(
 				$facts['release_identity'],
 				$facts['tag'],
 				$facts['version'],
@@ -603,7 +623,9 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				$facts['main_file'],
 				$facts['fingerprint'],
 				$artifact_identity,
-				$artifact_sha256
+				$artifact_sha256,
+				$publication_immutable,
+				$provenance_verified
 			);
 			if ( ! hash_equals( (string) $repository->provider_repository_id, $actual_repository_id ) ) {
 				$this->repository_identity_changed( 'inspection' );
@@ -674,16 +696,137 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			}
 			throw new RuntimeException( 'GitHub could not acquire the selected release.', 502 );
 		}
+		return $this->validate_acquisition_evidence(
+			$package_type,
+			$repository,
+			$provider_release_id,
+			$tag,
+			$channel,
+			$expected_fingerprint,
+			$result['value']
+		)->artifact;
+	}
+
+	public function acquire_release_one_shot(
+		string $package_type,
+		RepositoryReference $repository,
+		string $provider_release_id,
+		string $tag,
+		string $channel
+	): RepositoryReleaseOneShotAcquisition {
+		if ( ! $this->bounded_opaque_value( $provider_release_id, 191 )
+			|| ! $this->bounded_opaque_value( $tag, 100 ) ) {
+			throw RepositoryReleaseAcquisitionRejected::invalid_release();
+		}
+		$this->assert_operation?->__invoke();
+
+		try {
+			$direct = $this->ensure_direct_filesystem();
+			if ( $direct ) {
+				$source = $this->release_source( $package_type, $repository, $channel, true );
+				if ( ! is_callable( array( $source, 'acquire' ) ) ) {
+					throw new RuntimeException( 'The public release source is incompatible.' );
+				}
+				$result = $source->acquire( $provider_release_id, $tag, null );
+				if ( $this->failure( $this->without_rejection( $result )[0], 'acquire', 'invalid_configuration' ) ) {
+					// An older updater runtime rejects the opt-in; acquire again without it.
+					$source = $this->release_source( $package_type, $repository, $channel );
+					if ( ! is_callable( array( $source, 'acquire' ) ) ) {
+						throw new RuntimeException( 'The public release source is incompatible.' );
+					}
+					$result = $source->acquire( $provider_release_id, $tag, null );
+				}
+			}
+		} catch ( \Throwable ) {
+			throw new RuntimeException( 'GitHub release acquisition is unavailable.', 503 );
+		}
+		if ( ! $direct ) {
+			$this->filesystem_unsupported( 'acquisition' );
+		}
+		[ $result, $rejection ] = $this->without_rejection( $result );
+		if ( is_array( $result ) && 'failed' === ( $result['cleanup_status'] ?? null ) ) {
+			throw RepositoryReleaseAcquisitionRejected::cleanup_failed();
+		}
+		if ( $this->failure( $result, 'acquire', 'rate_limited' ) ) {
+			throw new RepositoryReleaseReadUnavailable(
+				'GitHub release acquisition is rate limited.',
+				502,
+				null,
+				new ProviderFailure( 'rate_limited', retry_after: $result['retry_after'], source_code: 'release_updater.rate_limited' )
+			);
+		}
+		if ( $this->read_unavailable( $result, 'acquire' ) ) {
+			throw new RepositoryReleaseReadUnavailable( 'GitHub release acquisition access is unavailable.', 502 );
+		}
+		if ( ! $this->success( $result, 'release_acquired', 'retained' )
+			|| ! is_array( $result['value'] ?? null )
+			|| 2 !== count( $result['value'] )
+			|| array_diff( array_keys( $result['value'] ), array( 'inspection', 'artifact' ) ) !== array()
+			|| ! is_array( $result['value']['inspection'] ?? null )
+			|| ! is_object( $result['value']['artifact'] ?? null ) ) {
+			if ( ! $this->discard_rejected_artifact( $result ) ) {
+				throw RepositoryReleaseAcquisitionRejected::cleanup_failed();
+			}
+			if ( $this->failure( $result, 'acquire', 'filesystem_unsupported' ) ) {
+				$this->filesystem_unsupported( 'acquisition' );
+			}
+			if ( $this->failure( $result, 'acquire', 'repository_identity_changed' ) ) {
+				$this->repository_identity_changed( 'acquisition' );
+			}
+			if ( $this->failure( $result, 'acquire', 'package_incompatible' ) ) {
+				$detail = $this->rejection_detail( $rejection );
+				throw RepositoryReleaseAcquisitionRejected::incompatible(
+					$detail,
+					in_array( $detail, array( 'package_asset_missing', 'package_asset_ambiguous' ), true )
+						? new ProviderFailure( $detail )
+						: null
+				);
+			}
+			if ( $this->failure( $result, 'acquire', 'release_changed' ) ) {
+				throw RepositoryReleaseAcquisitionRejected::changed();
+			}
+			if ( $this->failure( $result, 'acquire', 'invalid_release' )
+				|| $this->failure( $result, 'acquire', 'release_unavailable' ) ) {
+				throw RepositoryReleaseAcquisitionRejected::invalid_release();
+			}
+			throw new RuntimeException( 'GitHub could not acquire the selected release.', 502 );
+		}
+
+		return $this->validate_acquisition_evidence(
+			$package_type,
+			$repository,
+			$provider_release_id,
+			$tag,
+			$channel,
+			null,
+			$result['value']
+		);
+	}
+
+	/** @param array<array-key, mixed> $value */
+	private function validate_acquisition_evidence(
+		string $package_type,
+		RepositoryReference $repository,
+		string $provider_release_id,
+		string $tag,
+		string $channel,
+		?string $expected_fingerprint,
+		array $value
+	): RepositoryReleaseOneShotAcquisition {
 		try {
 			$maximum_artifact_bytes = $this->maximum_artifact_bytes();
-			$facts                  = $result['value']['inspection'];
-			if ( ! hash_equals( $provider_release_id, $facts['release_identity'] )
-				|| ! hash_equals( $tag, $facts['tag'] )
-				|| ! hash_equals( $package_type, $facts['target_type'] )
-				|| ! hash_equals( $expected_fingerprint, $facts['fingerprint'] )
-				|| ! hash_equals( $channel, $facts['channel'] ?? '' )
-				|| ! hash_equals( $this->expected_update_uri( $repository ), $facts['canonical_update_uri'] ?? '' )
-				|| ! hash_equals( $repository->locator, $facts['repository_locator'] ?? '' )
+			$facts                  = $value['inspection'];
+			if ( ! is_array( $facts )
+				|| ! is_string( $facts['release_identity'] ?? null ) || ! hash_equals( $provider_release_id, $facts['release_identity'] )
+				|| ! is_string( $facts['tag'] ?? null ) || ! hash_equals( $tag, $facts['tag'] )
+				|| ! is_string( $facts['target_type'] ?? null ) || ! hash_equals( $package_type, $facts['target_type'] )
+				|| ! is_string( $facts['fingerprint'] ?? null )
+				|| ( null === $expected_fingerprint
+					? 1 !== preg_match( '/\Av2:[a-f0-9]{64}\z/D', $facts['fingerprint'] )
+					: ! hash_equals( $expected_fingerprint, $facts['fingerprint'] ) )
+				|| ! is_string( $facts['channel'] ?? null ) || ! hash_equals( $channel, $facts['channel'] )
+				|| ! is_string( $facts['canonical_update_uri'] ?? null ) || ! hash_equals( $this->expected_update_uri( $repository ), $facts['canonical_update_uri'] )
+				|| ! is_string( $facts['repository_locator'] ?? null ) || ! hash_equals( $repository->locator, $facts['repository_locator'] )
 				|| ( null !== $maximum_artifact_bytes && ( $facts['maximum_artifact_bytes'] ?? null ) !== $maximum_artifact_bytes ) ) {
 				throw new RuntimeException();
 			}
@@ -703,28 +846,47 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 				|| $facts['maximum_artifact_bytes'] < $facts['artifact_size']
 				|| ! is_string( $facts['artifact_sha256'] ?? null )
 				|| 1 !== preg_match( '/\A[a-f0-9]{64}\z/D', $facts['artifact_sha256'] )
-				|| ! method_exists( $result['value']['artifact'], 'inspect' )
-				|| ! method_exists( $result['value']['artifact'], 'discard' ) ) {
+				|| ! is_object( $value['artifact'] ?? null )
+				|| ! method_exists( $value['artifact'], 'inspect' )
+				|| ! method_exists( $value['artifact'], 'discard' ) ) {
 				throw new RuntimeException();
 			}
-			if ( ! hash_equals( (string) $repository->provider_repository_id, $actual_repository_id ) ) {
-				$this->repository_identity_changed( 'acquisition' );
-			}
-
-			return new GitHubReleaseArtifact(
-				$result['value']['artifact'],
+			[ $artifact_identity, $artifact_sha256 ]         = $this->artifact_evidence( $facts );
+			[ $publication_immutable, $provenance_verified ] = $this->immutability_evidence( $facts );
+			$inspection                                      = new RepositoryReleaseInspection(
+				$facts['release_identity'],
+				$facts['tag'],
 				$facts['version'],
 				$facts['commit_identity'],
 				$facts['package_root'],
 				$facts['main_file'],
-				$facts['artifact_size'],
-				$facts['maximum_artifact_bytes'],
-				$facts['artifact_sha256']
+				$facts['fingerprint'],
+				$artifact_identity,
+				$artifact_sha256,
+				$publication_immutable,
+				$provenance_verified
+			);
+			if ( ! hash_equals( (string) $repository->provider_repository_id, $actual_repository_id ) ) {
+				$this->repository_identity_changed( 'acquisition' );
+			}
+
+			return new RepositoryReleaseOneShotAcquisition(
+				$inspection,
+				new GitHubReleaseArtifact(
+					$value['artifact'],
+					$facts['version'],
+					$facts['commit_identity'],
+					$facts['package_root'],
+					$facts['main_file'],
+					$facts['artifact_size'],
+					$facts['maximum_artifact_bytes'],
+					$facts['artifact_sha256']
+				)
 			);
 		} catch ( \Throwable $failure ) {
 			try {
-				$artifact       = $result['value']['artifact'];
-				$cleanup_failed = ! is_callable( array( $artifact, 'discard' ) ) || ! $artifact->discard();
+				$artifact       = $value['artifact'] ?? null;
+				$cleanup_failed = ! is_object( $artifact ) || ! is_callable( array( $artifact, 'discard' ) ) || ! $artifact->discard();
 			} catch ( \Throwable ) {
 				$cleanup_failed = true;
 			}
@@ -819,6 +981,27 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		}
 
 		return array( $identity, $sha256 );
+	}
+
+	/**
+	 * @param array<array-key, mixed> $facts
+	 * @return array{0: ?bool, 1: ?bool}
+	 */
+	private function immutability_evidence( array $facts ): array {
+		if ( ! array_key_exists( 'assurance_facts', $facts ) ) {
+			return array( null, null );
+		}
+		$assurance = $facts['assurance_facts'];
+		if ( ! is_array( $assurance )
+			|| ( array_key_exists( 'publication_immutable', $assurance ) && ! is_bool( $assurance['publication_immutable'] ) )
+			|| ( array_key_exists( 'provenance_verified', $assurance ) && ! is_bool( $assurance['provenance_verified'] ) ) ) {
+			throw new RuntimeException( 'GitHub returned invalid release assurance evidence.', 502 );
+		}
+
+		return array(
+			$assurance['publication_immutable'] ?? null,
+			$assurance['provenance_verified'] ?? null,
+		);
 	}
 
 	private function is_valid_repository_locator( string $locator ): bool {
@@ -965,6 +1148,7 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			'no_package_zip' => 'package_asset_missing',
 			'multiple_package_zips' => 'package_asset_ambiguous',
 			'digest_missing' => 'digest_missing',
+			'download_digest_mismatch' => 'download_digest_mismatch',
 			'asset_too_large', 'archive_size_limit' => 'package_archive_too_large',
 			'download_size_mismatch' => 'package_archive_size_invalid',
 			'archive_unreadable' => 'package_archive_unreadable',
