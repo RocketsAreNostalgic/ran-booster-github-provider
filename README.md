@@ -50,9 +50,11 @@ the host's installed composition.
 Do not infer host compatibility from matching version numbers.
 
 The dependency floors remain compatible with the certified host's pins. Native
-status accepts the original ten fields or those ten plus nullable/array
-`last_native_outcome`, without consuming the outcome. A host-supplied registrar
-may still use an older runtime under these requirements. The package lock's
+target status delegates to Core's
+`RepositoryReleaseNativeTargetStatus::from_broker_status()` factory (available
+from certified Core `main` `e6b6124f` / `beta.53`, not `beta.51`/`beta.52`) and
+requires the full 11-field broker status payload, including nullable/array
+`last_native_outcome`, without consuming the outcome. The package lock's
 protocol-11 qualification does not mean the certified host or Example consumer
 resolves that runtime; each retains its own locked dependency composition.
 
