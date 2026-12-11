@@ -12,6 +12,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use RAN\BoosterGitHubProvider\V1\GitHubProvider;
 use RAN\RepositoryProvider\AuthenticatedWebhookDeliveryEvidence;
 use RAN\RepositoryProvider\AuthenticatedWebhookDeliveryEvidenceReader;
+use RAN\RepositoryProvider\ProviderFailure;
 use RAN\RepositoryProvider\RepositoryReference;
 use RAN\RepositoryProvider\RepositoryReleaseInspectionRejected;
 use RAN\RepositoryProvider\RepositoryReleaseInspector;
@@ -129,6 +130,55 @@ final class ReleaseInspectionTest extends TestCase {
 			'v1.2.3',
 			'stable'
 		);
+	}
+
+	public function test_live_repository_identity_mismatch_surfaces_typed_failure_through_real_updater(): void {
+		NeutralReleaseUpdaterFixtures::queue( array( NeutralReleaseUpdaterFixtures::response( 200, array( 'id' => 987654321 ) ) ) );
+
+		try {
+			$this->provider()->inspect_release(
+				'plugin',
+				new RepositoryReference( 'owner/example', '123456789', false, null ),
+				'42',
+				'v1.2.3',
+				'stable'
+			);
+			self::fail( 'A live repository identity mismatch must fail inspection.' );
+		} catch ( RepositoryReleaseReadUnavailable $failure ) {
+			self::assertSame( 409, $failure->getCode() );
+			self::assertStringNotContainsString( '987654321', $failure->getMessage() );
+			self::assertStringNotContainsString( '123456789', $failure->getMessage() );
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'repository_identity_changed', $carried->reason );
+			self::assertNull( $carried->http_status );
+			self::assertNull( $carried->retry_after );
+			self::assertNull( $carried->source_code );
+		}
+	}
+
+	public function test_package_type_mismatch_reaches_core_through_real_updater(): void {
+		foreach ( array(
+			array( 'plugin', 'theme' ),
+			array( 'theme', 'plugin' ),
+		) as list( $requested_type, $archive_type ) ) {
+			NeutralReleaseUpdaterFixtures::reset();
+			NeutralReleaseUpdaterFixtures::queue( NeutralReleaseUpdaterFixtures::proof( $archive_type ) );
+
+			try {
+				$this->provider()->inspect_release(
+					$requested_type,
+					new RepositoryReference( 'owner/example', '123456789', false, null ),
+					'42',
+					'v1.2.3',
+					'stable'
+				);
+				self::fail( 'Inspecting a ' . $archive_type . ' release as ' . $requested_type . ' must reject.' );
+			} catch ( RepositoryReleaseInspectionRejected $rejection ) {
+				self::assertSame( RepositoryReleaseInspectionRejected::INCOMPATIBLE, $rejection->reason );
+				self::assertSame( 'package_type_mismatch', $rejection->detail );
+			}
+		}
 	}
 
 	private function provider(): RepositoryReleaseInspector&GitHubProvider {

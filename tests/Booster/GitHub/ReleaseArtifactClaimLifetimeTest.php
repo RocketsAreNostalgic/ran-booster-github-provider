@@ -223,72 +223,80 @@ final class ReleaseArtifactClaimLifetimeTest extends TestCase {
 		}
 	}
 
-		#[RunInSeparateProcess]
-		#[PreserveGlobalState( false )]
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
 	public function test_directory_swap_before_destination_creation_leaves_replacement_untouched(): void {
 		$this->reset_filesystem_hooks();
 		$random        = str_repeat( "\x33", 16 );
 		$directory     = sys_get_temp_dir() . '/ran-booster-release-' . bin2hex( $random );
 		$quarantine    = $directory . '-original';
-		$sentinel      = $directory . '/unrelated.txt';
+		$replacement   = $directory . '-replacement';
+		$sentinel      = $replacement . '/unrelated.txt';
 		$provider_path = '';
 
 		try {
 			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Preserve this existing extracted host-fixture binding shared by the test setup and WordPress or Core doubles.
 			$GLOBALS['ran_booster_custody_random_bytes'] = $random;
 			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Preserve this existing extracted host-fixture binding shared by the test setup and WordPress or Core doubles.
-			$GLOBALS['ran_booster_custody_after_source_open'] = static function () use ( $directory, $quarantine, $sentinel ): void {
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Test-only deterministic directory replacement.
+			$GLOBALS['ran_booster_custody_after_source_open'] = static function () use ( $directory, $quarantine, $replacement, $sentinel ): void {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Test-only deterministic symlink swap.
 				rename( $directory, $quarantine );
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- Test-only deterministic directory replacement.
-				mkdir( $directory, 0700 );
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- Test-only deterministic symlink swap.
+				mkdir( $replacement, 0700 );
 				file_put_contents( $sentinel, 'unrelated' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Test-only replacement sentinel.
+				symlink( $replacement, $directory );
 			};
-				[ $artifact, $provider_path ]                 = $this->artifact();
-				$this->expect_handoff_failure( $artifact, true );
+			[ $artifact, $provider_path ]                     = $this->artifact();
+			$this->expect_handoff_failure( $artifact, true );
 
-				self::assertFileDoesNotExist( $provider_path );
-				self::assertSame( 'unrelated', file_get_contents( $sentinel ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Test-only replacement sentinel.
-				self::assertFileDoesNotExist( $directory . '/archive.zip' );
-				self::assertDirectoryExists( $quarantine );
+			self::assertFileDoesNotExist( $provider_path );
+			self::assertTrue( is_link( $directory ) );
+			self::assertSame( 'unrelated', file_get_contents( $sentinel ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Test-only replacement sentinel.
+			self::assertFileDoesNotExist( $replacement . '/archive.zip' );
+			self::assertDirectoryExists( $quarantine );
 		} finally {
 			$this->reset_filesystem_hooks();
 			$this->remove_exact_path( $provider_path );
+			$this->remove_exact_path( $directory );
 			$this->remove_exact_path( $sentinel );
-			$this->remove_exact_path( $directory . '/archive.zip' );
-			$this->remove_exact_directory( $directory );
+			$this->remove_exact_path( $replacement . '/archive.zip' );
+			$this->remove_exact_directory( $replacement );
 			$this->remove_exact_directory( $quarantine );
 		}
 	}
 
-		#[RunInSeparateProcess]
-		#[PreserveGlobalState( false )]
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
 	public function test_directory_identity_drift_prevents_failure_cleanup(): void {
 		$this->reset_filesystem_hooks();
 		$random        = str_repeat( "\x34", 16 );
 		$directory     = sys_get_temp_dir() . '/ran-booster-release-' . bin2hex( $random );
-		$archive       = $directory . '/archive.zip';
+		$quarantine    = $directory . '-original';
+		$archive       = $quarantine . '/archive.zip';
 		$provider_path = '';
 
 		try {
 			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Preserve this existing extracted host-fixture binding shared by the test setup and WordPress or Core doubles.
 			$GLOBALS['ran_booster_custody_random_bytes'] = $random;
 			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Preserve this existing extracted host-fixture binding shared by the test setup and WordPress or Core doubles.
-			$GLOBALS['ran_booster_custody_after_destination_open'] = static function () use ( $directory ): void {
-				chmod( $directory, 0755 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Test-only identity drift.
+			$GLOBALS['ran_booster_custody_after_destination_open'] = static function () use ( $directory, $quarantine ): void {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Test-only deterministic symlink swap after destination creation.
+				rename( $directory, $quarantine );
+				symlink( $quarantine, $directory );
 			};
-				[ $artifact, $provider_path ]                      = $this->artifact();
-				$this->expect_handoff_failure( $artifact, true );
+			[ $artifact, $provider_path ]                          = $this->artifact();
+			$this->expect_handoff_failure( $artifact, true );
 
-				self::assertFileDoesNotExist( $provider_path );
-				self::assertFileExists( $archive );
-				self::assertSame( 'verified-release-archive', file_get_contents( $archive ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Test-only retained fail-closed copy.
-				self::assertSame( 0755, fileperms( $directory ) & 0777 );
+			self::assertFileDoesNotExist( $provider_path );
+			self::assertTrue( is_link( $directory ) );
+			self::assertFileExists( $archive );
+			self::assertSame( 'verified-release-archive', file_get_contents( $archive ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Test-only retained fail-closed copy.
 		} finally {
 			$this->reset_filesystem_hooks();
 			$this->remove_exact_path( $provider_path );
+			$this->remove_exact_path( $directory );
 			$this->remove_exact_path( $archive );
-			$this->remove_exact_directory( $directory );
+			$this->remove_exact_directory( $quarantine );
 		}
 	}
 

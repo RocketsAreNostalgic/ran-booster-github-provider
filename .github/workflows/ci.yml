@@ -115,10 +115,11 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Check out Example consumer source
+        # Strategy X beta.53 prep PR #22 ahead of v1.0.0-beta.53 publication.
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: RocketsAreNostalgic/ran-booster-github-example
-          ref: 13f34462e00110a4c162ad272afff05a7cf5939f
+          ref: b86b30f692ebd09659aa395747126fa29b880fd9
           persist-credentials: false
           path: example
 
@@ -176,18 +177,18 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Check out certified Booster host
-        # Published Core v1.0.0-beta.51: Provider API15, RepositoryWebhookLifecycle v4.
+        # Core main e6b6124f (beta.53 Strategy X certification): Provider API15, RepositoryWebhookLifecycle v4.
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: RocketsAreNostalgic/ran-booster
-          ref: 3dd24af3147c26a13ccf179e2aa1470cef81e7d9
+          ref: e6b6124fa996ff690b3e95e39d63cecb9b5ce30a
           persist-credentials: false
           path: booster
 
       - name: Verify exact source and host revisions
         env:
           RAN_EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          RAN_BOOSTER_HOST_SHA: 3dd24af3147c26a13ccf179e2aa1470cef81e7d9
+          RAN_BOOSTER_HOST_SHA: e6b6124fa996ff690b3e95e39d63cecb9b5ce30a
         run: |
           set -euo pipefail
           test -n "$RAN_EXPECTED_SHA"
@@ -274,18 +275,18 @@ jobs:
         run: bash scripts/ci-quality-phase.sh baseline
 
       - name: Check out certified Booster host
-        # Published Core v1.0.0-beta.51: Provider API15, RepositoryWebhookLifecycle v4.
+        # Core main e6b6124f (beta.53 Strategy X certification): Provider API15, RepositoryWebhookLifecycle v4.
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: RocketsAreNostalgic/ran-booster
-          ref: 3dd24af3147c26a13ccf179e2aa1470cef81e7d9
+          ref: e6b6124fa996ff690b3e95e39d63cecb9b5ce30a
           persist-credentials: false
           path: booster
 
       - name: Run certified-host quality aggregate
         env:
           RAN_EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          RAN_BOOSTER_HOST_SHA: 3dd24af3147c26a13ccf179e2aa1470cef81e7d9
+          RAN_BOOSTER_HOST_SHA: e6b6124fa996ff690b3e95e39d63cecb9b5ce30a
           RAN_BOOSTER_CORE_PATH: ${{ github.workspace }}/booster
           RAN_CI_PHASE_STATE: ${{ runner.temp }}/provider-phase-${{ matrix.php }}
         working-directory: provider

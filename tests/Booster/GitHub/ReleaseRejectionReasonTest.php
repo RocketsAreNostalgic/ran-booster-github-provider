@@ -46,6 +46,7 @@ final class ReleaseRejectionReasonTest extends TestCase {
 			'archive_path_duplicate'     => 'package_archive_path_duplicate',
 			'archive_root_not_single'    => 'package_archive_root_invalid',
 			'no_package_header'          => 'package_header_missing',
+			'package_type_mismatch'      => 'package_type_mismatch',
 			'header_plugin_ambiguous'    => 'package_header_ambiguous',
 			'header_name_missing'        => 'package_header_missing',
 			'header_version_missing'     => null,
