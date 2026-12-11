@@ -1,6 +1,6 @@
 # RAN Booster GitHub Provider
 
-> Requires Provider API 15 / Add-on API 17 (`RepositoryWebhookLifecycle` v4). CI pins published Core `v1.0.0-beta.51` (`3dd24af3147c26a13ccf179e2aa1470cef81e7d9`) for the v4 contract definitions; runtime webhook management requires a Core release with the v4 caller (`RocketsAreNostalgic/ran-booster#1254`, `1.0.0-beta.52`), and in-plugin release-workflow assistance is retired in favour of Core's standalone tag-triggered workflow snippet (`RocketsAreNostalgic/ran-booster#1252`).
+> Requires Provider API 15 / Add-on API 17 (`RepositoryWebhookLifecycle` v4). CI pins Core `main` (`108357f2043fe07c1c9242d0aaf0210a70c59861`, `beta.53` Strategy X certification) for the API 15 / v4 contract definitions; in-plugin release-workflow assistance is retired in favour of Core's standalone tag-triggered workflow snippet (`RocketsAreNostalgic/ran-booster#1252`).
 
 `ran/booster-github-provider` is the first-party GitHub implementation for
 [RAN Booster](https://github.com/RocketsAreNostalgic/ran-booster). It is a
@@ -35,8 +35,8 @@ WordPress and Provider API requirements are host contracts, not Composer checks.
 | WordPress host | WordPress 7.0+ through a compatible Booster host |
 | Outer Provider API | Exactly `15`; not compatible with API 14 or earlier |
 | Webhook lifecycle capability | Stateless `RepositoryWebhookLifecycle` (`repository-webhook-management/4`) |
-| Shared repository paths | `ran/updater-support ^1.0.0-beta.4`, locked beta.9 |
-| Release updater | `ran/wp-release-updater ~1.0.0-beta.12`, locked beta.21 / runtime protocol 11 |
+| Shared repository paths | `ran/updater-support ^1.0.0-beta.12`, locked beta.12 |
+| Release updater | `ran/wp-release-updater ^1.0.0-beta.27`, locked beta.27 / runtime protocol 11 |
 
 The package version, `V1` PHP namespace, outer Provider API and updater runtime
 protocol are separate contracts.
@@ -56,7 +56,7 @@ may still use an older runtime under these requirements. The package lock's
 protocol-11 qualification does not mean the certified host or Example consumer
 resolves that runtime; each retains its own locked dependency composition.
 
-**Use the Provider version bundled with your chosen Booster release.** CI qualifies the v4 contract definitions against published Core `v1.0.0-beta.51`, as identified in [the contribution guide](CONTRIBUTING.md). Runtime webhook management requires a Core release with the v4 caller (`RocketsAreNostalgic/ran-booster#1254`, `1.0.0-beta.52`), and Core must not bump its pin to `1.0.0-beta.31` before that switch-over lands. Earlier API 14 or webhook v3 hosts are not supported. Package analysis and unit tests do not substitute for installed-site or UI acceptance.
+**Use the Provider version bundled with your chosen Booster release.** CI qualifies the API 15 / v4 contract definitions against Core `main` (`108357f2`, `beta.53` Strategy X certification), as identified in [the contribution guide](CONTRIBUTING.md). Earlier API 14 or webhook v3 hosts are not supported. Package analysis and unit tests do not substitute for installed-site or UI acceptance.
 
 This is prerelease software. Pin an immutable release and retain the consuming
 application's lockfile. Public contracts and prerelease persistence formats can
