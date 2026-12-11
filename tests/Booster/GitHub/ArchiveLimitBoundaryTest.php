@@ -140,7 +140,8 @@ final class ArchiveLimitBoundaryTest extends TestCase {
 		self::assertSame( 'gh', $provider->get_metadata()->code->value );
 
 		$this->expectException( RuntimeException::class );
-		$this->expectExceptionCode( 503 );
+		$this->expectExceptionCode( 0 );
+		$this->expectExceptionMessage( 'The public release source is incompatible.' );
 		$provider->list_release_candidates(
 			'plugin',
 			new RepositoryReference( 'owner/example', '123456789', false, null ),

@@ -708,7 +708,28 @@ final class WebhookNormalizerTest extends TestCase {
 
 		self::assertSame( ProviderDiagnosticResult::FAILED, $result->status );
 		self::assertSame( 'gh.webhook.configuration_unavailable', $result->code );
+		self::assertNotNull( $result->failure );
 		self::assertStringNotContainsString( 'github-webhook-secret-canary', $output );
+	}
+
+	public function test_webhook_policy_rejects_repository_without_slash_even_when_owner_matches(): void {
+		$policy       = new \RAN\BoosterGitHubProvider\V1\WebhookPolicy();
+		$verification = new \RAN\RepositoryProvider\SignedWebhookVerification(
+			ProviderCode::parse( 'gh' ),
+			array(
+				array(
+					'id'           => 'owner-profile',
+					'scope'        => 'owner',
+					'target'       => 'octocat',
+					'authority_id' => '',
+				),
+			)
+		);
+
+		self::assertTrue( $policy->authorize_webhook( $verification, '101', 'octocat/hello-world' ) );
+		self::assertFalse( $policy->authorize_webhook( $verification, '101', 'octocat' ) );
+		self::assertFalse( $policy->authorize_webhook( $verification, '101', '/octocat/' ) );
+		self::assertFalse( $policy->authorize_webhook( $verification, '101', 'octocat/' ) );
 	}
 
 	public function test_normalizer_rejects_a_request_for_another_provider(): void {

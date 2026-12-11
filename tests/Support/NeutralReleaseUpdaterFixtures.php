@@ -133,6 +133,8 @@ final class NeutralReleaseUpdaterFixtures {
 		$header = ( 'theme' === $type ? 'Theme Name' : 'Plugin Name' ) . ": Example\n"
 			. "Version: {$version}\nUpdate URI: https://github.com/{$locator}\nRequires PHP: 8.2\nRequires at least: 6.8\n";
 		$zip->addFromString( 'example/' . ( 'theme' === $type ? 'style.css' : 'example.php' ), $header );
+		// Pin a fixed entry timestamp so separate inspect and acquire fixture builds always produce identical ZIP bytes and SHA-256 digests.
+		$zip->setMtimeIndex( 0, 1755856800 );
 		$zip->close();
 		$archive = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Test-only local ZIP fixture.
 		unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Test-only ZIP fixture cleanup.

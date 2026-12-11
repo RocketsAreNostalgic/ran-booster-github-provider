@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RAN\BoosterGitHubProvider\V1;
 
+use JsonException;
 use RAN\RepositoryProvider\RepositoryWebhookOperationResult;
 use RuntimeException;
 
@@ -24,10 +25,11 @@ final class RepositoryWebhookClient {
 		string $repository,
 		string $callback_url,
 		#[\SensitiveParameter] string $token,
-		#[\SensitiveParameter] string $secret
+		#[\SensitiveParameter] string $secret,
+		?string $credential_kind = null
 	): RepositoryWebhookOperationResult {
 		$deadline = microtime( true ) + self::TOTAL_TIMEOUT;
-		$prepared = $this->prepare( $repository_id, $repository, $callback_url, $token, $deadline );
+		$prepared = $this->prepare( $repository_id, $repository, $callback_url, $token, $deadline, '', $credential_kind );
 		if ( $prepared instanceof RepositoryWebhookOperationResult ) {
 			return $prepared;
 		}
@@ -79,10 +81,11 @@ final class RepositoryWebhookClient {
 		string $repository_id,
 		string $repository,
 		string $callback_url,
-		#[\SensitiveParameter] string $token
+		#[\SensitiveParameter] string $token,
+		?string $credential_kind = null
 	): RepositoryWebhookOperationResult {
 		$deadline = microtime( true ) + self::TOTAL_TIMEOUT;
-		$prepared = $this->prepare( $repository_id, $repository, $callback_url, $token, $deadline );
+		$prepared = $this->prepare( $repository_id, $repository, $callback_url, $token, $deadline, '', $credential_kind );
 		if ( $prepared instanceof RepositoryWebhookOperationResult ) {
 			return $prepared;
 		}
@@ -112,10 +115,11 @@ final class RepositoryWebhookClient {
 		string $repository_id,
 		string $repository,
 		string $callback_url,
-		#[\SensitiveParameter] string $token
+		#[\SensitiveParameter] string $token,
+		?string $credential_kind = null
 	): RepositoryWebhookOperationResult {
 		$deadline = microtime( true ) + self::TOTAL_TIMEOUT;
-		$prepared = $this->prepare( $repository_id, $repository, $callback_url, $token, $deadline );
+		$prepared = $this->prepare( $repository_id, $repository, $callback_url, $token, $deadline, '', $credential_kind );
 		if ( $prepared instanceof RepositoryWebhookOperationResult ) {
 			return $prepared;
 		}
@@ -146,10 +150,11 @@ final class RepositoryWebhookClient {
 		string $repository_id,
 		string $repository,
 		string $callback_url,
-		#[\SensitiveParameter] string $token
+		#[\SensitiveParameter] string $token,
+		?string $credential_kind = null
 	): RepositoryWebhookOperationResult {
 		$deadline = microtime( true ) + self::TOTAL_TIMEOUT;
-		$prepared = $this->prepare( $repository_id, $repository, $callback_url, $token, $deadline, self::REMOVE_BY_HAND );
+		$prepared = $this->prepare( $repository_id, $repository, $callback_url, $token, $deadline, self::REMOVE_BY_HAND, $credential_kind );
 		if ( $prepared instanceof RepositoryWebhookOperationResult ) {
 			return $prepared;
 		}
@@ -171,8 +176,18 @@ final class RepositoryWebhookClient {
 		}
 
 		$remaining = $this->list_matching_hooks( $repository, $callback_url, $token, $deadline, $fine_grained, '', false );
-		if ( $remaining instanceof RepositoryWebhookOperationResult || array() !== $remaining ) {
-			return $this->uncertain( 'remove_readback_unavailable', $hook_id );
+		if ( $remaining instanceof RepositoryWebhookOperationResult ) {
+			return $this->remove_readback_unavailable_result( $remaining, $hook_id );
+		}
+		if ( array() !== $remaining ) {
+			return $this->result(
+				'partial',
+				'hook_still_present',
+				$hook_id,
+				$remaining[0][1],
+				'unknown',
+				'The remote webhook is still present on GitHub after removal. Inspect the hook on GitHub or remove it by hand.'
+			);
 		}
 
 		return $this->result( 'succeeded', 'absence_confirmed', $hook_id, $this->unknown_configuration(), 'absent', 'The remote hook is absent.' );
@@ -192,7 +207,8 @@ final class RepositoryWebhookClient {
 		string $callback_url,
 		#[\SensitiveParameter] string $token,
 		float $deadline,
-		string $access_suffix = ''
+		string $access_suffix = '',
+		?string $credential_kind = null
 	): RepositoryWebhookOperationResult|array {
 		if ( '' === trim( $repository_id ) || strlen( $repository_id ) > 191 || 1 === preg_match( '/[\x00-\x1F\x7F]/', $repository_id ) ) {
 			throw new RuntimeException( 'The GitHub repository identity is invalid.', 400 );
@@ -212,9 +228,9 @@ final class RepositoryWebhookClient {
 		}
 
 		$scopes       = GitHubHttpClient::response_header( $response['response'], 'x-oauth-scopes' );
-		$fine_grained = '' === trim( $scopes );
+		$fine_grained = $this->is_fine_grained_credential( $token, $credential_kind, $response['response'] );
 		if ( ! $fine_grained ) {
-			$grants = array_map( 'trim', explode( ',', strtolower( $scopes ) ) );
+			$grants = '' === trim( $scopes ) ? array() : array_map( 'trim', explode( ',', strtolower( $scopes ) ) );
 			if ( ! in_array( 'repo', $grants, true ) && ! in_array( 'admin:repo_hook', $grants, true ) ) {
 				return $this->result( 'failed', 'classic_scope_insufficient', null, $this->unknown_configuration(), 'unknown', 'This classic token needs the admin:repo_hook scope. Nothing was changed.' );
 			}
@@ -232,6 +248,30 @@ final class RepositoryWebhookClient {
 			'fine_grained' => $fine_grained,
 			'match'        => $matches[0] ?? null,
 		);
+	}
+
+	/**
+	 * Determine whether the token is a fine-grained PAT rather than a classic/OAuth token.
+	 *
+	 * Prefers authoritative token prefixes and explicit Booster credential metadata so a
+	 * zero-scope classic PAT (whose X-OAuth-Scopes header is empty) is never misclassified
+	 * as fine-grained.
+	 */
+	private function is_fine_grained_credential( #[\SensitiveParameter] string $token, ?string $credential_kind, #[\SensitiveParameter] mixed $response ): bool {
+		if ( str_starts_with( $token, 'github_pat_' ) ) {
+			return true;
+		}
+		if ( 1 === preg_match( '/\Agh[pousr]_/', $token ) ) {
+			return false;
+		}
+		if ( 'fine-grained' === $credential_kind ) {
+			return true;
+		}
+		if ( 'classic' === $credential_kind ) {
+			return false;
+		}
+
+		return ! GitHubHttpClient::has_response_header( $response, 'x-oauth-scopes' );
 	}
 
 	/**
@@ -274,50 +314,65 @@ final class RepositoryWebhookClient {
 	}
 
 	/**
-	 * Pre-flight GET /repos/{owner}/{repo} failure mapping: transport and 5xx report
-	 * `assessment_unavailable`, always with state `failed` because no hook was read or changed.
+	 * Pre-flight GET /repos/{owner}/{repo} failure mapping: preserves exact transport,
+	 * redirect, 4xx, rate-limit, and SSO causes while reporting 5xx as `assessment_unavailable`.
 	 *
-	 * @param array{status:int,body:string,response:mixed} $response
+	 * @param array{status:int,body:string,response:mixed,transport_error:?string} $response
 	 */
 	private function preflight_failure_result( array $response, string $access_suffix ): RepositoryWebhookOperationResult {
-		$status = $response['status'];
-		if ( 599 === $status ) {
-			return $this->result( 'failed', 'assessment_unavailable', null, $this->unknown_configuration(), 'unknown', 'GitHub could not be reached. Nothing was changed on GitHub.' );
+		if ( null !== $response['transport_error'] ) {
+			return $this->transport_failure_result( $response['transport_error'], null, true );
 		}
+
+		$status         = $response['status'];
 		$classification = GitHubHttpClient::classify_status( $status, $response['response'] );
-		if ( 'rate_limited' === $classification ) {
-			return $this->result( 'failed', 'rate_limited', null, $this->unknown_configuration(), 'unknown', 'GitHub rate limited the request. Nothing was changed on GitHub.' );
+		if ( in_array( $classification, array( 'rate_limited', 'rate_limited_secondary' ), true ) ) {
+			return $this->rate_limit_result( $classification, $response['response'], null, true );
+		}
+		if ( 'permission_denied' === $classification && GitHubHttpClient::is_sso_required_response( $response['response'], $status ) ) {
+			return $this->result( 'failed', 'sso_authorization_required', null, $this->unknown_configuration(), 'unknown', 'This credential needs GitHub organisation SSO authorisation for this repository.' . $access_suffix );
 		}
 
 		return match ( $classification ) {
 			'credential_rejected' => $this->result( 'failed', 'credential_rejected', null, $this->unknown_configuration(), 'unknown', 'GitHub rejected the selected credential. Choose a valid credential and try again.' . $access_suffix ),
 			'permission_denied' => $this->result( 'failed', 'permission_denied', null, $this->unknown_configuration(), 'unknown', 'The selected credential cannot manage webhooks on this repository.' . $access_suffix ),
 			'not_found' => $this->result( 'failed', 'repository_not_found_or_no_access', null, $this->unknown_configuration(), 'unknown', 'GitHub could not find the repository, or the credential cannot manage its webhooks.' . $access_suffix ),
-			'bad_request', 'unprocessable' => $this->result( 'failed', 'http_4xx_other', null, $this->unknown_configuration(), 'unknown', 'GitHub rejected the fixed webhook inputs.' ),
+			'redirect_blocked' => $this->result( 'failed', 'redirect_blocked', null, $this->unknown_configuration(), 'unknown', 'GitHub redirected the request somewhere that is not allowed. Nothing was changed on GitHub.' ),
+			'bad_request', 'unprocessable', 'gone', 'http_4xx_other' => $this->result( 'failed', 'http_4xx_other', null, $this->unknown_configuration(), 'unknown', 'GitHub rejected the fixed webhook inputs.' ),
 			default => $this->result( 'failed', 'assessment_unavailable', null, $this->unknown_configuration(), 'unknown', 'GitHub could not be reached. Nothing was changed on GitHub.' ),
 		};
 	}
 
 	/**
-	 * @return array{status:int,body:string,response:mixed}
 	 * @param array<string,mixed>|null $body
+	 * @return array{status:int,body:string,response:mixed,transport_error:?string}
 	 */
 	private function request( string $method, string $path, #[\SensitiveParameter] string $token, #[\SensitiveParameter] ?array $body, int $limit, float $deadline ): array {
 		$remaining = $deadline - microtime( true );
 		if ( $remaining <= 0 ) {
 			return array(
-				'status'   => 599,
-				'body'     => '',
-				'response' => array(),
+				'status'          => 0,
+				'body'            => '',
+				'response'        => array(),
+				'transport_error' => 'http_timeout',
 			);
 		}
 		$encoded_body = null;
 		if ( null !== $body ) {
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- Fixed bounded provider payload; JSON exceptions fail closed.
-			$encoded_body = json_encode( $body, JSON_THROW_ON_ERROR );
+			try {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- Fixed bounded provider payload; JSON exceptions fail closed.
+				$encoded_body = json_encode( $body, JSON_THROW_ON_ERROR );
+			} catch ( JsonException ) {
+				return array(
+					'status'          => 0,
+					'body'            => '',
+					'response'        => array(),
+					'transport_error' => 'request_encoding_failed',
+				);
+			}
 		}
 		$headers   = GitHubHttpClient::build_headers(
-			api_version: RepositoryBrowser::API_VERSION,
+			api_version: GitHubHttpClient::API_VERSION,
 			token: $token,
 			content_type: null !== $body ? 'application/json' : null
 		);
@@ -340,15 +395,17 @@ final class RepositoryWebhookClient {
 		);
 		if ( $result['wp_error'] ) {
 			return array(
-				'status'   => 599,
-				'body'     => '',
-				'response' => $result['response'],
+				'status'          => 0,
+				'body'            => '',
+				'response'        => $result['response'],
+				'transport_error' => GitHubHttpClient::transport_reason( $result['response'] ),
 			);
 		}
 		return array(
-			'status'   => $result['status'],
-			'body'     => $result['body'],
-			'response' => $result['response'],
+			'status'          => $result['status'],
+			'body'            => $result['body'],
+			'response'        => $result['response'],
+			'transport_error' => null,
 		);
 	}
 
@@ -458,7 +515,7 @@ final class RepositoryWebhookClient {
 	 * have changed anything. The access suffix is appended only to the results that mean the
 	 * credential cannot act on the repository.
 	 *
-	 * @param array{status:int,body:string,response:mixed} $response
+	 * @param array{status:int,body:string,response:mixed,transport_error:?string} $response
 	 */
 	private function failure_result(
 		array $response,
@@ -468,19 +525,19 @@ final class RepositoryWebhookClient {
 		bool $nothing_changed = false,
 		bool $fine_grained = false
 	): RepositoryWebhookOperationResult {
-		$status = $response['status'];
-		if ( 599 === $status ) {
-			return $nothing_changed
-				? $this->result( 'failed', 'transport_other', $hook_id, $this->unknown_configuration(), 'unknown', 'GitHub could not be reached. Nothing was changed on GitHub.' )
-				: $this->result( 'ambiguous', 'transport_other', $hook_id, $this->unknown_configuration(), 'unknown', 'GitHub could not be reached; the outcome is unknown.' );
+		if ( null !== $response['transport_error'] ) {
+			return $this->transport_failure_result( $response['transport_error'], $hook_id, $nothing_changed );
 		}
+
+		$status         = $response['status'];
 		$classification = GitHubHttpClient::classify_status( $status, $response['response'] );
-		if ( 'rate_limited' === $classification ) {
-			return $nothing_changed
-				? $this->result( 'failed', 'rate_limited', $hook_id, $this->unknown_configuration(), 'unknown', 'GitHub rate limited the request. Nothing was changed on GitHub.' )
-				: $this->result( 'ambiguous', 'rate_limited', $hook_id, $this->unknown_configuration(), 'unknown', 'GitHub rate limited the request. Wait, then validate; the outcome was not confirmed.' );
+		if ( in_array( $classification, array( 'rate_limited', 'rate_limited_secondary' ), true ) ) {
+			return $this->rate_limit_result( $classification, $response['response'], $hook_id, $nothing_changed );
 		}
 		if ( 'permission_denied' === $classification ) {
+			if ( GitHubHttpClient::is_sso_required_response( $response['response'], $status ) ) {
+				return $this->result( 'failed', 'sso_authorization_required', $hook_id, $this->unknown_configuration(), 'unknown', 'This credential needs GitHub organisation SSO authorisation for this repository.' . $access_suffix );
+			}
 			return $fine_grained
 				? $this->result( 'failed', 'fine_grained_permission_denied', $hook_id, $this->unknown_configuration(), 'unknown', 'This fine-grained token needs the Webhooks permission (read and write) on this repository.' . $access_suffix )
 				: $this->result( 'failed', 'permission_denied', $hook_id, $this->unknown_configuration(), 'unknown', 'The selected credential cannot manage webhooks on this repository.' . $access_suffix );
@@ -489,14 +546,111 @@ final class RepositoryWebhookClient {
 		return match ( $classification ) {
 			'credential_rejected' => $this->result( 'failed', 'credential_rejected', $hook_id, $this->unknown_configuration(), 'unknown', 'GitHub rejected the selected credential. Choose a valid credential and try again.' . $access_suffix ),
 			'not_found' => $this->result( 'failed', 'repository_not_found_or_no_access', $hook_id, $this->unknown_configuration(), 'unknown', 'GitHub could not find the repository, or the credential cannot manage its webhooks.' . $access_suffix ),
-			'bad_request', 'unprocessable' => $this->result( 'failed', 'http_4xx_other', $hook_id, $this->unknown_configuration(), 'unknown', 'GitHub rejected the fixed webhook inputs.' ),
+			'redirect_blocked' => $this->result( 'failed', 'redirect_blocked', $hook_id, $this->unknown_configuration(), 'unknown', 'GitHub redirected the request somewhere that is not allowed. Nothing was changed on GitHub.' ),
+			'bad_request', 'unprocessable', 'gone', 'http_4xx_other' => $this->result( 'failed', 'http_4xx_other', $hook_id, $this->unknown_configuration(), 'unknown', 'GitHub rejected the fixed webhook inputs.' ),
 			default => $nothing_changed ? $this->refused_before_change( $fallback_code ) : $this->uncertain( $fallback_code, $hook_id ),
 		};
+	}
+
+	private function transport_failure_result( string $code, ?string $hook_id, bool $nothing_changed ): RepositoryWebhookOperationResult {
+		if ( 'request_encoding_failed' === $code ) {
+			return $this->result( 'failed', 'request_encoding_failed', $hook_id, $this->unknown_configuration(), 'unknown', 'The webhook request payload could not be encoded. Nothing was changed on GitHub.' );
+		}
+
+		$state       = $nothing_changed ? 'failed' : 'ambiguous';
+		$remediation = match ( $code ) {
+			'http_timeout' => $nothing_changed
+				? 'GitHub took too long to respond. Nothing was changed on GitHub.'
+				: 'GitHub took too long to respond; the outcome is unknown.',
+			'dns_failed' => $nothing_changed
+				? 'This site could not look up GitHub. Nothing was changed on GitHub.'
+				: 'This site could not look up GitHub; the outcome is unknown.',
+			'tls_failed' => $nothing_changed
+				? 'This site could not make a secure connection to GitHub. Nothing was changed on GitHub.'
+				: 'This site could not make a secure connection to GitHub; the outcome is unknown.',
+			'blocked_by_site' => $nothing_changed
+				? 'This site blocks outbound requests to GitHub. Nothing was changed on GitHub.'
+				: 'This site blocks outbound requests to GitHub; the outcome is unknown.',
+			default => $nothing_changed
+				? 'GitHub could not be reached. Nothing was changed on GitHub.'
+				: 'GitHub could not be reached; the outcome is unknown.',
+		};
+
+		return $this->result( $state, $code, $hook_id, $this->unknown_configuration(), 'unknown', $remediation );
+	}
+
+	private function rate_limit_result( string $code, #[\SensitiveParameter] mixed $response, ?string $hook_id, bool $nothing_changed ): RepositoryWebhookOperationResult {
+		$state = $nothing_changed ? 'failed' : 'ambiguous';
+		$base  = $nothing_changed
+			? 'GitHub rate limited the request. Nothing was changed on GitHub.'
+			: 'GitHub rate limited the request. Wait, then validate; the outcome was not confirmed.';
+		$wait  = $this->rate_limit_wait_suffix( $response );
+
+		return $this->result( $state, $code, $hook_id, $this->unknown_configuration(), 'unknown', $base . $wait );
+	}
+
+	private function rate_limit_wait_suffix( #[\SensitiveParameter] mixed $response ): string {
+		$seconds = GitHubHttpClient::rate_limit_retry_after( $response );
+		if ( null === $seconds ) {
+			$reset_at = GitHubHttpClient::rate_limit_reset_at( $response );
+			$now      = time();
+			if ( null !== $reset_at && $reset_at > $now && $reset_at <= $now + GitHubHttpClient::MAX_RETRY_AFTER ) {
+				$seconds = $reset_at - $now;
+			}
+		}
+		if ( null === $seconds || $seconds < 1 ) {
+			return '';
+		}
+		if ( $seconds < 60 ) {
+			return ' Try again in less than a minute.';
+		}
+		$minutes = (int) ceil( $seconds / 60 );
+
+		return 1 === $minutes
+			? ' Try again in about 1 minute.'
+			: ' Try again in about ' . $minutes . ' minutes.';
 	}
 
 	/** Refusal stopped before any remote mutation, so nothing on GitHub changed. */
 	private function refused_before_change( string $code ): RepositoryWebhookOperationResult {
 		return $this->result( 'failed', $code, null, $this->unknown_configuration(), 'unknown', 'Inspect the provider state before retrying; automatic retry is disabled.' );
+	}
+
+	/**
+	 * Keep post-delete readback failure ambiguous while preserving typed transport/rate-limit cause
+	 * and bounded retry guidance within the API 15 `RepositoryWebhookOperationResult` value object.
+	 */
+	private function remove_readback_unavailable_result(
+		RepositoryWebhookOperationResult $readback_failure,
+		string $hook_id
+	): RepositoryWebhookOperationResult {
+		if ( in_array(
+			$readback_failure->code(),
+			array(
+				'http_timeout',
+				'dns_failed',
+				'tls_failed',
+				'blocked_by_site',
+				'transport_other',
+				'rate_limited',
+				'rate_limited_secondary',
+			),
+			true
+		) ) {
+			$detail = $readback_failure->to_array()['remediation'];
+			if ( '' !== $detail ) {
+				return $this->result(
+					'ambiguous',
+					'remove_readback_unavailable',
+					$hook_id,
+					$this->unknown_configuration(),
+					'unknown',
+					'Webhook removal could not be confirmed: ' . $detail
+				);
+			}
+		}
+
+		return $this->uncertain( 'remove_readback_unavailable', $hook_id );
 	}
 
 	private function uncertain( string $code, ?string $hook_id = null ): RepositoryWebhookOperationResult {

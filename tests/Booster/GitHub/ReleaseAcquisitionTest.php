@@ -95,7 +95,7 @@ final class ReleaseAcquisitionTest extends TestCase {
 			$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.4', $fingerprint, 'stable' );
 			self::fail( 'Changed prospective evidence must reject acquisition.' );
 		} catch ( RepositoryReleaseAcquisitionRejected $exception ) {
-			self::assertSame( RepositoryReleaseAcquisitionRejected::INVALID_RELEASE, $exception->reason );
+			self::assertSame( RepositoryReleaseAcquisitionRejected::CHANGED, $exception->reason );
 		}
 
 		foreach ( $GLOBALS['ran_booster_release_temp_paths'] as $path ) {
@@ -193,7 +193,8 @@ final class ReleaseAcquisitionTest extends TestCase {
 				$provider->acquire_release( $requested_type, $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
 				self::fail( 'Acquiring a ' . $archive_type . ' archive as ' . $requested_type . ' must reject.' );
 			} catch ( RepositoryReleaseAcquisitionRejected $exception ) {
-				self::assertSame( RepositoryReleaseAcquisitionRejected::INVALID_RELEASE, $exception->reason );
+				self::assertSame( RepositoryReleaseAcquisitionRejected::INCOMPATIBLE, $exception->reason );
+				self::assertSame( 'package_type_mismatch', $exception->detail );
 			}
 
 			self::assertNotEmpty( $GLOBALS['ran_booster_release_temp_paths'] );
@@ -307,13 +308,92 @@ final class ReleaseAcquisitionTest extends TestCase {
 		self::assertSame( array(), $GLOBALS['ran_booster_release_temp_paths'] );
 	}
 
+	public function test_release_operations_preserve_local_credential_distinctions_instead_of_carrierless_502(): void {
+		$fingerprint = 'v2:' . str_repeat( 'b', 64 );
+		$repository  = new RepositoryReference( 'owner/example', '123456789', true, 'selected-profile' );
+
+		// Missing saved credential surfaces typed 401 credential_missing across acquire/inspect/list with zero HTTP calls.
+		$missing_provider = $this->provider( new RepositoryResolverSecretsStub() );
+		foreach ( array(
+			'acquire'          => static fn ( GitHubProvider $p ): mixed => $p->acquire_release( 'plugin', $repository, '42', 'v1.2.3', $fingerprint, 'stable' ),
+			'acquire_one_shot' => static fn ( GitHubProvider $p ): mixed => $p->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' ),
+			'inspect'          => static fn ( GitHubProvider $p ): mixed => $p->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' ),
+			'list'             => static fn ( GitHubProvider $p ): mixed => $p->list_release_candidates( 'plugin', $repository, 'stable' ),
+		) as $label => $call ) {
+			NeutralReleaseUpdaterFixtures::reset();
+			try {
+				$call( $missing_provider );
+				self::fail( 'Missing credential must fail closed for ' . $label . '.' );
+			} catch ( RepositoryReleaseReadUnavailable $failure ) {
+				self::assertSame( 401, $failure->getCode(), $label );
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried, $label );
+				self::assertSame( 'credential_missing', $carried->reason, $label );
+				self::assertNull( $carried->http_status, $label );
+				self::assertNull( $carried->source_code, $label );
+				self::assertSame( array(), NeutralReleaseUpdaterFixtures::requests(), $label );
+			}
+		}
+
+		// Malformed saved credential material surfaces typed 401 credential_format_invalid without leaking secret bytes.
+		foreach ( array(
+			'empty'      => '',
+			'whitespace' => '   ',
+			'newline'    => "ghp_bad\ntoken",
+			'spaces'     => 'ghp_bad token',
+			'overlong'   => str_repeat( 'a', 513 ),
+		) as $label => $secret ) {
+			NeutralReleaseUpdaterFixtures::reset();
+			$malformed_provider = $this->provider( new RepositoryResolverSecretsStub( array( 'selected-profile' => $secret ) ) );
+			try {
+				$malformed_provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
+				self::fail( 'Malformed credential (' . $label . ') must fail closed.' );
+			} catch ( RepositoryReleaseReadUnavailable $failure ) {
+				self::assertSame( 401, $failure->getCode(), $label );
+				self::assertStringNotContainsString( 'ghp_bad', $failure->getMessage(), $label );
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried, $label );
+				self::assertSame( 'credential_format_invalid', $carried->reason, $label );
+				self::assertNull( $carried->http_status, $label );
+				self::assertNull( $carried->source_code, $label );
+				self::assertSame( array(), NeutralReleaseUpdaterFixtures::requests(), $label );
+			}
+		}
+
+		// Credential store outage surfaces typed 503 credential_store_unavailable through acquire_release().
+		NeutralReleaseUpdaterFixtures::reset();
+		$throwing_store = $this->createMock( \RAN\RepositoryProvider\ProviderCredentialStore::class );
+		$throwing_store->method( 'credential_material' )->willThrowException( new RuntimeException( 'vault-locked-canary' ) );
+		$store_provider = $this->provider( $throwing_store );
+		try {
+			$store_provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
+			self::fail( 'Credential store outage must fail closed.' );
+		} catch ( RepositoryReleaseReadUnavailable $failure ) {
+			self::assertSame( 503, $failure->getCode() );
+			self::assertStringNotContainsString( 'vault-locked-canary', $failure->getMessage() );
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'credential_store_unavailable', $carried->reason );
+			self::assertNull( $carried->source_code );
+			self::assertSame( array(), NeutralReleaseUpdaterFixtures::requests() );
+		}
+	}
+
+	public function test_fixture_proof_builds_deterministic_zip_bytes(): void {
+		$first  = NeutralReleaseUpdaterFixtures::proof();
+		$second = NeutralReleaseUpdaterFixtures::proof();
+
+		self::assertSame( $first[1]['body'], $second[1]['body'] );
+		self::assertSame( $first[3]['file'], $second[3]['file'] );
+	}
+
 	private function fingerprint( GitHubProvider $provider, RepositoryReference $repository ): string {
 		NeutralReleaseUpdaterFixtures::queue( NeutralReleaseUpdaterFixtures::proof() );
 
 		return $provider->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' )->fingerprint;
 	}
 
-	private function provider( RepositoryResolverSecretsStub $credentials ): GitHubProvider&RepositoryReleaseAcquirer&RepositoryReleaseOneShotAcquirer {
+	private function provider( \RAN\RepositoryProvider\ProviderCredentialStore $credentials ): GitHubProvider&RepositoryReleaseAcquirer&RepositoryReleaseOneShotAcquirer {
 		$provider = GitHubProvider::create(
 			$credentials,
 			new class() implements AuthenticatedWebhookDeliveryEvidenceReader {

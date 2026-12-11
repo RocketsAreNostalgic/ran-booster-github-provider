@@ -10,6 +10,9 @@ use RAN\RepositoryProvider\ProviderWebhookPolicy;
 use RAN\RepositoryProvider\SignedWebhookVerification;
 use RuntimeException;
 
+/**
+ * GitHub webhook secret normalization and repository/owner scope authorization policy.
+ */
 final readonly class WebhookPolicy implements ProviderWebhookPolicy {
 
 	public function get_provider(): ProviderCode {
@@ -81,7 +84,10 @@ final readonly class WebhookPolicy implements ProviderWebhookPolicy {
 		}
 
 		$repository = strtolower( trim( $repository, '/' ) );
-		$owner      = explode( '/', $repository, 2 )[0];
+		if ( ! GitHubRepositoryIdentity::is_valid_repository( $repository ) ) {
+			return false;
+		}
+		$owner = explode( '/', $repository, 2 )[0];
 		foreach ( $verification->get_profiles() as $profile ) {
 			$scope  = strtolower( trim( $profile['scope'] ) );
 			$target = strtolower( trim( $profile['target'], " \t\n\r\0\x0B/" ) );

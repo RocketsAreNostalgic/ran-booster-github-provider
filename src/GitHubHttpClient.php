@@ -9,8 +9,8 @@ use DateTimeImmutable;
 use DateTimeZone;
 
 /**
- * Shared GitHub HTTP request construction, guarded redirect transport, rate-limit detection
- * and HTTP error classification.
+ * Shared GitHub HTTP request construction, single-hop guarded transport, header
+ * normalization, rate-limit/SSO detection, and HTTP/transport classification.
  *
  * @internal
  */
@@ -18,11 +18,14 @@ final class GitHubHttpClient {
 
 	public const API_VERSION      = '2022-11-28';
 	public const HTTP_DATE_FORMAT = 'D, d M Y H:i:s \G\M\T';
+	public const MAX_RETRY_AFTER  = 86400;
 
 	/** @var list<int> */
 	public const REDIRECT_STATUSES = array( 301, 302, 303, 307, 308 );
 
 	/**
+	 * Build standard GitHub REST API request headers.
+	 *
 	 * @return array<string, string>
 	 */
 	public static function build_headers(
@@ -50,6 +53,8 @@ final class GitHubHttpClient {
 	}
 
 	/**
+	 * Build bounded WordPress HTTP API request arguments with redirects disabled.
+	 *
 	 * @param array<string, string> $headers
 	 * @return array<string, mixed>
 	 */
@@ -79,123 +84,51 @@ final class GitHubHttpClient {
 	}
 
 	/**
-	 * Execute one bounded GitHub HTTP request with operation-guard checks and optional
-	 * allowlisted redirect hops that strip Authorization headers before following.
+	 * Execute one bounded, non-redirecting GitHub HTTP request with before/after operation-guard checks.
 	 *
 	 * @param array<string, mixed>                                  $arguments
 	 * @param callable(string, string, array<string, mixed>): mixed $transport
-	 * @param list<string>                                          $allowed_redirect_hosts
-	 * @return array{response:mixed,status:int,body:string,has_authorization:bool,redirect_rejected:bool,wp_error:bool}
+	 * @return array{response:mixed,status:int,body:string,wp_error:bool}
 	 */
 	public static function send(
 		string $method,
 		string $url,
 		#[\SensitiveParameter] array $arguments,
 		callable $transport,
-		?Closure $assert_operation = null,
-		int $max_redirects = 0,
-		array $allowed_redirect_hosts = array()
+		?Closure $assert_operation = null
 	): array {
-		$current_url                        = $url;
-		$current_args                       = $arguments;
-		$current_args['redirection']        = 0;
-		$current_args['reject_unsafe_urls'] = true;
+		$request_args                       = $arguments;
+		$request_args['redirection']        = 0;
+		$request_args['reject_unsafe_urls'] = true;
 
-		for ( $hop = 0; $hop <= $max_redirects; ++$hop ) {
-			$assert_operation?->__invoke();
-			$response = $transport( $method, $current_url, $current_args );
-			$assert_operation?->__invoke();
+		$assert_operation?->__invoke();
+		$response = $transport( $method, $url, $request_args );
+		$assert_operation?->__invoke();
 
-			$current_headers   = is_array( $current_args['headers'] ?? null ) ? $current_args['headers'] : array();
-			$has_authorization = self::has_authorization_header( $current_headers );
-
-			if ( self::is_wp_error_response( $response ) ) {
-				return array(
-					'response'          => $response,
-					'status'            => 0,
-					'body'              => '',
-					'has_authorization' => $has_authorization,
-					'redirect_rejected' => false,
-					'wp_error'          => true,
-				);
-			}
-
-			if ( ! is_array( $response ) ) {
-				return array(
-					'response'          => $response,
-					'status'            => 0,
-					'body'              => '',
-					'has_authorization' => $has_authorization,
-					'redirect_rejected' => false,
-					'wp_error'          => false,
-				);
-			}
-
-			$status = self::response_code( $response );
-			if ( $hop < $max_redirects && self::is_redirect_status( $status ) ) {
-				$location = self::response_header( $response, 'location' );
-				$next_url = self::resolve_and_validate_redirect_location( $current_url, $location, $allowed_redirect_hosts );
-				if ( null === $next_url ) {
-					return array(
-						'response'          => $response,
-						'status'            => $status,
-						'body'              => self::response_body( $response ),
-						'has_authorization' => $has_authorization,
-						'redirect_rejected' => true,
-						'wp_error'          => false,
-					);
-				}
-
-				$current_args['headers'] = self::strip_authorization_headers( $current_headers );
-				$current_url             = $next_url;
-				continue;
-			}
-
+		if ( self::is_wp_error_response( $response ) ) {
 			return array(
-				'response'          => $response,
-				'status'            => $status,
-				'body'              => self::response_body( $response ),
-				'has_authorization' => $has_authorization,
-				'redirect_rejected' => $max_redirects > 0 && self::is_redirect_status( $status ),
-				'wp_error'          => false,
+				'response' => $response,
+				'status'   => 0,
+				'body'     => '',
+				'wp_error' => true,
+			);
+		}
+
+		if ( ! is_array( $response ) ) {
+			return array(
+				'response' => $response,
+				'status'   => 0,
+				'body'     => '',
+				'wp_error' => false,
 			);
 		}
 
 		return array(
-			'response'          => null,
-			'status'            => 0,
-			'body'              => '',
-			'has_authorization' => false,
-			'redirect_rejected' => true,
-			'wp_error'          => false,
+			'response' => $response,
+			'status'   => self::response_code( $response ),
+			'body'     => self::response_body( $response ),
+			'wp_error' => false,
 		);
-	}
-
-	/**
-	 * @param array<array-key, mixed> $headers
-	 * @return array<array-key, mixed>
-	 */
-	public static function strip_authorization_headers( #[\SensitiveParameter] array $headers ): array {
-		foreach ( array_keys( $headers ) as $name ) {
-			if ( 'authorization' === strtolower( (string) $name ) ) {
-				unset( $headers[ $name ] );
-			}
-		}
-
-		return $headers;
-	}
-
-	/**
-	 * @param array<array-key, mixed> $headers
-	 */
-	public static function has_authorization_header( #[\SensitiveParameter] array $headers ): bool {
-		foreach ( array_keys( $headers ) as $name ) {
-			if ( 'authorization' === strtolower( (string) $name ) ) {
-				return true;
-			}
-		}
-
-		return false;
 	}
 
 	public static function is_redirect_status( int $status ): bool {
@@ -207,41 +140,31 @@ final class GitHubHttpClient {
 	 * (403 with numeric or HTTP-date retry-after) rate-limit responses.
 	 */
 	public static function is_rate_limited_response( mixed $response, int $status ): bool {
-		if ( 429 === $status ) {
-			return true;
-		}
+		return null !== self::rate_limit_classification( $response, $status );
+	}
 
+	/**
+	 * Detect GitHub's `X-GitHub-SSO: required` authorization challenge on 403 responses
+	 * without retaining or exposing the header's SSO URL.
+	 */
+	public static function is_sso_required_response( #[\SensitiveParameter] mixed $response, int $status ): bool {
 		if ( 403 !== $status ) {
 			return false;
 		}
 
-		$remaining = self::response_header( $response, 'x-ratelimit-remaining' );
-		if ( '0' === trim( $remaining ) ) {
-			return true;
+		foreach ( self::response_header_values( $response, 'x-github-sso' ) as $value ) {
+			if ( 1 === preg_match( '/\Arequired(?:\s*;|\s|\z)/i', trim( $value ) ) ) {
+				return true;
+			}
 		}
 
-		$retry_after = trim( self::response_header( $response, 'retry-after' ) );
-		if ( '' === $retry_after ) {
-			return false;
-		}
-
-		if ( 1 === preg_match( '/\A\d+\z/', $retry_after ) ) {
-			return true;
-		}
-
-		$retry_at = DateTimeImmutable::createFromFormat(
-			'!' . self::HTTP_DATE_FORMAT,
-			$retry_after,
-			new DateTimeZone( 'GMT' )
-		);
-
-		return false !== $retry_at && $retry_at->format( self::HTTP_DATE_FORMAT ) === $retry_after;
+		return false;
 	}
 
 	/**
-	 * Canonical classification for GitHub HTTP status codes and rate-limit signals.
+	 * Canonical classification for GitHub HTTP status codes and primary/secondary rate-limit signals.
 	 *
-	 * @return 'ok'|'bad_request'|'credential_rejected'|'rate_limited'|'permission_denied'|'not_found'|'gone'|'unprocessable'|'redirect_blocked'|'http_4xx_other'|'http_5xx'|'response_invalid'
+	 * @return 'ok'|'bad_request'|'credential_rejected'|'rate_limited'|'rate_limited_secondary'|'permission_denied'|'not_found'|'gone'|'unprocessable'|'redirect_blocked'|'http_4xx_other'|'http_5xx'|'response_invalid'
 	 */
 	public static function classify_status( int $status, mixed $response = null ): string {
 		if ( $status >= 200 && $status < 300 ) {
@@ -250,8 +173,9 @@ final class GitHubHttpClient {
 		if ( 401 === $status ) {
 			return 'credential_rejected';
 		}
-		if ( self::is_rate_limited_response( $response, $status ) ) {
-			return 'rate_limited';
+		$rate_limit = self::rate_limit_classification( $response, $status );
+		if ( null !== $rate_limit ) {
+			return $rate_limit;
 		}
 		if ( 403 === $status ) {
 			return 'permission_denied';
@@ -290,26 +214,97 @@ final class GitHubHttpClient {
 		};
 	}
 
-	public static function rate_limit_retry_after( #[\SensitiveParameter] mixed $response ): ?int {
+	/**
+	 * Parse Retry-After as whole seconds (1..86400), clamping oversized values and
+	 * converting RFC 9110 IMF-fixdate strings relative to $now.
+	 */
+	public static function rate_limit_retry_after( #[\SensitiveParameter] mixed $response, ?int $now = null ): ?int {
 		if ( ! is_array( $response ) ) {
 			return null;
 		}
 
-		return self::rate_limit_integer( self::response_header( $response, 'retry-after' ), 86400 );
+		$resolved = null;
+		foreach ( self::retry_after_values( $response ) as $value ) {
+			$seconds = self::rate_limit_integer( $value, self::MAX_RETRY_AFTER, true );
+			if ( null === $seconds ) {
+				$retry_at = self::parse_http_date( $value );
+				if ( null !== $retry_at ) {
+					$delta = $retry_at->getTimestamp() - ( $now ?? time() );
+					if ( $delta >= 1 ) {
+						$seconds = min( self::MAX_RETRY_AFTER, $delta );
+					}
+				}
+			}
+			if ( null !== $seconds && ( null === $resolved || $seconds > $resolved ) ) {
+				$resolved = $seconds;
+			}
+		}
+
+		return $resolved;
 	}
 
+	/**
+	 * Parse X-RateLimit-Reset as a positive Unix timestamp.
+	 */
 	public static function rate_limit_reset_at( #[\SensitiveParameter] mixed $response ): ?int {
 		if ( ! is_array( $response ) ) {
 			return null;
 		}
 
-		return self::rate_limit_integer( self::response_header( $response, 'x-ratelimit-reset' ), PHP_INT_MAX );
+		foreach ( self::split_comma_values( self::response_header_values( $response, 'x-ratelimit-reset' ) ) as $value ) {
+			$reset = self::rate_limit_integer( $value, PHP_INT_MAX, false );
+			if ( null !== $reset ) {
+				return $reset;
+			}
+		}
+
+		return null;
 	}
 
+	/**
+	 * Classify a WordPress HTTP transport error into a closed Core transport reason
+	 * without exposing raw error text.
+	 *
+	 * @return 'blocked_by_site'|'http_timeout'|'dns_failed'|'tls_failed'|'transport_other'
+	 */
 	public static function transport_reason( #[\SensitiveParameter] mixed $error ): string {
-		return is_object( $error ) && is_callable( array( $error, 'get_error_code' ) ) && 'http_request_not_executed' === $error->get_error_code()
-			? 'blocked_by_site'
-			: 'transport_other';
+		if ( ! is_object( $error ) ) {
+			return 'transport_other';
+		}
+
+		$code = is_callable( array( $error, 'get_error_code' ) ) ? $error->get_error_code() : null;
+		if ( is_string( $code ) ) {
+			if ( 'http_request_not_executed' === $code ) {
+				return 'blocked_by_site';
+			}
+			$lower_code = strtolower( $code );
+			if ( in_array( $lower_code, array( 'http_request_timed_out', 'http_timeout', 'curl_timeout', 'operation_timedout' ), true ) ) {
+				return 'http_timeout';
+			}
+			if ( in_array( $lower_code, array( 'http_dns_failed', 'dns_failed', 'couldnt_resolve_host' ), true ) ) {
+				return 'dns_failed';
+			}
+			if ( in_array( $lower_code, array( 'http_tls_failed', 'tls_failed', 'ssl_error', 'ssl_connect_error' ), true ) ) {
+				return 'tls_failed';
+			}
+		}
+
+		$message = is_callable( array( $error, 'get_error_message' ) ) ? $error->get_error_message() : null;
+		if ( ! is_string( $message ) || '' === trim( $message ) ) {
+			return 'transport_other';
+		}
+
+		if ( 1 === preg_match( '/\bcurl\s+error\s+28\b|\btimed\s*out\b|\btimeout\b/i', $message ) ) {
+			return 'http_timeout';
+		}
+		if ( 1 === preg_match( '/\bcurl\s+error\s+(?:5|6)\b|could\s+not\s+resolve|name\s+or\s+service\s+not\s+known|\bgetaddrinfo\b/i', $message ) ) {
+			return 'dns_failed';
+		}
+		if ( 1 === preg_match( '/\bcurl\s+error\s+(?:35|51|53|54|58|59|60|66|77|80|83|90|91)\b|\bssl\s+certificate\b|\bssl:\s|\btls\b/i', $message ) ) {
+			return 'tls_failed';
+		}
+
+		return 'transport_other';
 	}
 
 	public static function http_source_code( #[\SensitiveParameter] mixed $error ): ?string {
@@ -350,145 +345,249 @@ final class GitHubHttpClient {
 		return is_string( $response['body'] ?? null ) ? $response['body'] : '';
 	}
 
-	public static function response_header( mixed $response, string $header ): string {
+	/**
+	 * Report whether a named header is present on the HTTP response, even when its value is empty.
+	 */
+	public static function has_response_header( mixed $response, string $header ): bool {
 		if ( ! is_array( $response ) ) {
-			return '';
-		}
-		if ( function_exists( __NAMESPACE__ . '\\wp_remote_retrieve_header' ) || function_exists( 'wp_remote_retrieve_header' ) ) {
-			$value = wp_remote_retrieve_header( $response, $header );
-			return is_string( $value ) ? $value : '';
+			return false;
 		}
 
-		$headers = $response['headers'] ?? array();
-		if ( ! is_array( $headers ) ) {
-			return '';
-		}
-		if ( array_key_exists( $header, $headers ) ) {
-			return is_string( $headers[ $header ] ) ? $headers[ $header ] : '';
-		}
-		$needle = strtolower( $header );
-		foreach ( $headers as $name => $value ) {
-			if ( is_string( $name ) && strtolower( $name ) === $needle ) {
-				return is_string( $value ) ? $value : '';
+		$headers = $response['headers'] ?? null;
+		if ( is_array( $headers ) ) {
+			$needle = strtolower( $header );
+			foreach ( array_keys( $headers ) as $name ) {
+				if ( is_string( $name ) && strtolower( $name ) === $needle ) {
+					return true;
+				}
 			}
+			return false;
 		}
 
-		return '';
+		if ( is_object( $headers ) && is_callable( array( $headers, 'getValues' ) ) ) {
+			return null !== $headers->getValues( $header ) || null !== $headers->getValues( strtolower( $header ) );
+		}
+
+		if ( $headers instanceof \ArrayAccess ) {
+			return $headers->offsetExists( $header ) || $headers->offsetExists( strtolower( $header ) );
+		}
+
+		return array() !== self::response_header_values( $response, $header );
 	}
 
 	/**
-	 * Resolve a redirect Location header against the current URL and enforce HTTPS,
-	 * no credentials/fragments/non-443 ports, no IP literals, and an explicit host allowlist.
-	 *
-	 * @param list<string> $allowed_hosts
+	 * Return one normalized header string, preserving array-valued duplicate headers.
 	 */
-	public static function resolve_and_validate_redirect_location( string $base_url, mixed $location, array $allowed_hosts ): ?string {
-		if (
-			! is_string( $location )
-			|| '' === $location
-			|| strlen( $location ) > 4096
-			|| str_contains( $location, '\\' )
-			|| 1 === preg_match( '/[\x00-\x1F\x7F]/', $location )
-		) {
-			return null;
-		}
-		if ( str_starts_with( $location, '//' ) ) {
-			$candidate = 'https:' . $location;
-		} elseif ( 1 === preg_match( '/\A[A-Za-z][A-Za-z0-9+.-]*:/', $location ) ) {
-			$candidate = $location;
-		} else {
-			$base = self::parse_url( $base_url );
-			if ( ! is_array( $base ) || ! is_string( $base['host'] ?? null ) || '' === $base['host'] ) {
-				return null;
+	public static function response_header( mixed $response, string $header ): string {
+		$values = array();
+		foreach ( self::response_header_values( $response, $header ) as $value ) {
+			if ( '' !== trim( $value ) ) {
+				$values[] = $value;
 			}
-			$base_host = strtolower( $base['host'] );
-			$base_path = is_string( $base['path'] ?? null ) && '' !== $base['path'] ? $base['path'] : '/';
-			if ( str_starts_with( $location, '/' ) ) {
-				$resolved_relative = $location;
-			} elseif ( str_starts_with( $location, '?' ) ) {
-				$resolved_relative = $base_path . $location;
-			} else {
-				$last_slash        = strrpos( $base_path, '/' );
-				$base_dir          = false === $last_slash ? '/' : substr( $base_path, 0, $last_slash + 1 );
-				$resolved_relative = $base_dir . $location;
-			}
-			$candidate = 'https://' . $base_host . $resolved_relative;
 		}
-		if ( strlen( $candidate ) > 4096 ) {
-			return null;
-		}
-		$parts = self::parse_url( $candidate );
-		if (
-			! is_array( $parts )
-			|| 'https' !== strtolower( (string) ( $parts['scheme'] ?? '' ) )
-			|| ! is_string( $parts['host'] ?? null )
-			|| '' === $parts['host']
-			|| isset( $parts['user'] )
-			|| isset( $parts['pass'] )
-			|| ( isset( $parts['port'] ) && 443 !== $parts['port'] )
-			|| isset( $parts['fragment'] )
-		) {
-			return null;
-		}
-		$host = strtolower( $parts['host'] );
-		if (
-			false !== filter_var( $host, FILTER_VALIDATE_IP )
-			|| ! in_array( $host, $allowed_hosts, true )
-		) {
-			return null;
-		}
-		$normalized_path = self::normalize_redirect_path( is_string( $parts['path'] ?? null ) ? $parts['path'] : '/' );
-		$query           = isset( $parts['query'] ) && is_string( $parts['query'] ) ? '?' . $parts['query'] : '';
 
-		return 'https://' . $host . $normalized_path . $query;
+		if ( array() === $values ) {
+			return '';
+		}
+		if ( 1 === count( $values ) ) {
+			return $values[0];
+		}
+
+		$trimmed = array_values( array_unique( array_map( 'trim', $values ) ) );
+		if ( 1 === count( $trimmed ) ) {
+			return $values[0];
+		}
+
+		return implode( ', ', $values );
 	}
 
-	private static function normalize_redirect_path( string $path ): string {
-		if ( '' === $path ) {
-			return '/';
+	/**
+	 * Return all string values carried by a response header, reading individual lines from
+	 * WordPress Requests header objects via getValues() when available so duplicate headers
+	 * are not lost to comma-joining.
+	 *
+	 * @return list<string>
+	 */
+	public static function response_header_values( mixed $response, string $header ): array {
+		if ( ! is_array( $response ) ) {
+			return array();
 		}
-		$input  = str_starts_with( $path, '/' ) ? $path : '/' . $path;
-		$output = '';
-		while ( '' !== $input ) {
-			if ( str_starts_with( $input, '../' ) ) {
-				$input = substr( $input, 3 );
-			} elseif ( str_starts_with( $input, './' ) ) {
-				$input = substr( $input, 2 );
-			} elseif ( str_starts_with( $input, '/./' ) ) {
-				$input = '/' . substr( $input, 3 );
-			} elseif ( '/.' === $input ) {
-				$input = '/';
-			} elseif ( str_starts_with( $input, '/../' ) ) {
-				$input      = '/' . substr( $input, 4 );
-				$last_slash = strrpos( $output, '/' );
-				$output     = false === $last_slash ? '' : substr( $output, 0, $last_slash );
-			} elseif ( '/..' === $input ) {
-				$input      = '/';
-				$last_slash = strrpos( $output, '/' );
-				$output     = false === $last_slash ? '' : substr( $output, 0, $last_slash );
-			} elseif ( '.' === $input || '..' === $input ) {
-				$input = '';
-			} else {
-				$next_slash = strpos( $input, '/', 1 );
-				if ( false === $next_slash ) {
-					$output .= $input;
-					$input   = '';
-				} else {
-					$output .= substr( $input, 0, $next_slash );
-					$input   = substr( $input, $next_slash );
+
+		$headers = $response['headers'] ?? null;
+		if ( is_object( $headers ) && is_callable( array( $headers, 'getValues' ) ) ) {
+			$values = $headers->getValues( $header );
+			if ( null === $values ) {
+				$values = $headers->getValues( strtolower( $header ) );
+			}
+
+			return self::header_value_list( $values );
+		}
+
+		if ( function_exists( __NAMESPACE__ . '\\wp_remote_retrieve_header' ) || function_exists( 'wp_remote_retrieve_header' ) ) {
+			return self::header_value_list( wp_remote_retrieve_header( $response, $header ) );
+		}
+
+		if ( is_array( $headers ) ) {
+			if ( array_key_exists( $header, $headers ) ) {
+				return self::header_value_list( $headers[ $header ] );
+			}
+			$needle = strtolower( $header );
+			foreach ( $headers as $name => $value ) {
+				if ( is_string( $name ) && strtolower( $name ) === $needle ) {
+					return self::header_value_list( $value );
+				}
+			}
+
+			return array();
+		}
+
+		if ( $headers instanceof \ArrayAccess ) {
+			$lower = strtolower( $header );
+			if ( $headers->offsetExists( $header ) ) {
+				return self::header_value_list( $headers->offsetGet( $header ) );
+			}
+			if ( $headers->offsetExists( $lower ) ) {
+				return self::header_value_list( $headers->offsetGet( $lower ) );
+			}
+		}
+
+		return array();
+	}
+
+	/**
+	 * Classify a GitHub response as primary (`rate_limited`), secondary (`rate_limited_secondary`),
+	 * or not rate limited (`null`).
+	 *
+	 * @return 'rate_limited'|'rate_limited_secondary'|null
+	 */
+	private static function rate_limit_classification( mixed $response, int $status ): ?string {
+		if ( 429 !== $status && 403 !== $status ) {
+			return null;
+		}
+
+		$has_zero_remaining     = false;
+		$has_positive_remaining = false;
+		foreach ( self::split_comma_values( self::response_header_values( $response, 'x-ratelimit-remaining' ) ) as $remaining ) {
+			$trimmed = trim( $remaining );
+			if ( '0' === $trimmed ) {
+				$has_zero_remaining = true;
+			} elseif ( 1 === preg_match( '/\A[1-9][0-9]*\z/', $trimmed ) ) {
+				$has_positive_remaining = true;
+			}
+		}
+
+		$has_retry_after = self::has_valid_retry_after( $response );
+
+		if ( 403 === $status ) {
+			if ( $has_zero_remaining ) {
+				return 'rate_limited';
+			}
+
+			return $has_retry_after ? 'rate_limited_secondary' : null;
+		}
+
+		if ( $has_zero_remaining ) {
+			return 'rate_limited';
+		}
+		if ( $has_positive_remaining && $has_retry_after ) {
+			return 'rate_limited_secondary';
+		}
+
+		return 'rate_limited';
+	}
+
+	private static function has_valid_retry_after( mixed $response ): bool {
+		foreach ( self::retry_after_values( $response ) as $value ) {
+			$trimmed = trim( $value );
+			if ( '' === $trimmed ) {
+				continue;
+			}
+			if ( 1 === preg_match( '/\A\d+\z/', $trimmed ) || null !== self::parse_http_date( $trimmed ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Extract individual Retry-After values even when a Requests header dictionary
+	 * joined repeated headers with commas, while keeping HTTP-date commas intact.
+	 *
+	 * @return list<string>
+	 */
+	private static function retry_after_values( mixed $response ): array {
+		$values = array();
+		foreach ( self::response_header_values( $response, 'retry-after' ) as $raw ) {
+			$trimmed = trim( $raw );
+			if ( '' === $trimmed ) {
+				continue;
+			}
+			if ( ! str_contains( $trimmed, ',' ) || null !== self::parse_http_date( $trimmed ) ) {
+				$values[] = $trimmed;
+				continue;
+			}
+			$parts = preg_split( '/,(?!\s*\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT)/', $trimmed );
+			if ( ! is_array( $parts ) ) {
+				$values[] = $trimmed;
+				continue;
+			}
+			foreach ( $parts as $part ) {
+				$candidate = trim( $part );
+				if ( '' !== $candidate ) {
+					$values[] = $candidate;
 				}
 			}
 		}
 
-		return '' === $output ? '/' : $output;
+		return $values;
 	}
 
-	private static function rate_limit_integer( mixed $value, int $maximum ): ?int {
-		if ( ! is_string( $value ) || 1 !== preg_match( '/\A[0-9]+\z/', $value ) ) {
+	/**
+	 * Split comma-joined numeric/token header lines into individual trimmed values.
+	 *
+	 * @param list<string> $raw_values
+	 * @return list<string>
+	 */
+	private static function split_comma_values( array $raw_values ): array {
+		$values = array();
+		foreach ( $raw_values as $raw ) {
+			foreach ( explode( ',', $raw ) as $part ) {
+				$trimmed = trim( $part );
+				if ( '' !== $trimmed ) {
+					$values[] = $trimmed;
+				}
+			}
+		}
+
+		return $values;
+	}
+
+	private static function parse_http_date( string $value ): ?DateTimeImmutable {
+		$trimmed  = trim( $value );
+		$retry_at = DateTimeImmutable::createFromFormat(
+			'!' . self::HTTP_DATE_FORMAT,
+			$trimmed,
+			new DateTimeZone( 'GMT' )
+		);
+
+		return false !== $retry_at && $retry_at->format( self::HTTP_DATE_FORMAT ) === $trimmed ? $retry_at : null;
+	}
+
+	private static function rate_limit_integer( mixed $value, int $maximum, bool $clamp ): ?int {
+		if ( ! is_string( $value ) ) {
+			return null;
+		}
+		$trimmed = trim( $value );
+		if ( 1 !== preg_match( '/\A[0-9]+\z/', $trimmed ) ) {
+			return null;
+		}
+		$normalized = ltrim( $trimmed, '0' );
+		if ( '' === $normalized ) {
 			return null;
 		}
 		$number = filter_var(
-			$value,
+			$normalized,
 			FILTER_VALIDATE_INT,
 			array(
 				'options' => array(
@@ -497,20 +596,31 @@ final class GitHubHttpClient {
 				),
 			)
 		);
+		if ( false !== $number ) {
+			return $number;
+		}
 
-		return false === $number ? null : $number;
+		return $clamp ? $maximum : null;
 	}
 
 	/**
-	 * @return array<array-key, mixed>|false
+	 * @return list<string>
 	 */
-	private static function parse_url( string $url ): array|false {
-		if ( function_exists( 'wp_parse_url' ) ) {
-			$parsed = wp_parse_url( $url );
-			return is_array( $parsed ) ? $parsed : false;
+	private static function header_value_list( mixed $value ): array {
+		if ( is_string( $value ) ) {
+			return array( $value );
+		}
+		if ( ! is_array( $value ) ) {
+			return array();
 		}
 
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Fallback only when WordPress is not loaded in isolated unit tests.
-		return parse_url( $url );
+		$list = array();
+		foreach ( $value as $item ) {
+			if ( is_string( $item ) ) {
+				$list[] = $item;
+			}
+		}
+
+		return $list;
 	}
 }

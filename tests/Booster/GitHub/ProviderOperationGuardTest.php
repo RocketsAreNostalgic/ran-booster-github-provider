@@ -428,6 +428,92 @@ final class ProviderOperationGuardTest extends TestCase {
 			self::fail( 'Unavailable selection must refuse one-shot acquisition before filesystem or registrar access.' );
 		} catch ( RuntimeException $failure ) {
 			self::assertSame( 'GitHub provider operation is unavailable.', $failure->getMessage() );
+			self::assertSame( 0, $failure->getCode() );
+		}
+
+		// All release methods enforce the upfront operation guard without collapsing to HTTP 503.
+		foreach ( array(
+			'list'    => static fn ( GitHubProvider $target ): mixed => $target->list_release_candidates( 'plugin', $reference, 'stable' ),
+			'inspect' => static fn ( GitHubProvider $target ): mixed => $target->inspect_release( 'plugin', $reference, '42', 'v1.2.3', 'stable' ),
+			'acquire' => static fn ( GitHubProvider $target ): mixed => $target->acquire_release( 'plugin', $reference, '42', 'v1.2.3', 'v2:' . str_repeat( 'a', 64 ), 'stable' ),
+		) as $name => $call ) {
+			try {
+				$call( $provider );
+				self::fail( 'Unavailable selection must refuse ' . $name . ' before filesystem or registrar access.' );
+			} catch ( RuntimeException $failure ) {
+				self::assertSame( 'GitHub provider operation is unavailable.', $failure->getMessage(), $name );
+				self::assertSame( 0, $failure->getCode(), $name );
+			}
+		}
+
+		// Selection loss mid-pagination in browse_pages() propagates the guard failure instead of returning partial results.
+		$first_browse_page = array();
+		for ( $i = 1; $i <= 30; ++$i ) {
+			$first_browse_page[] = array(
+				'id'             => $i,
+				'full_name'      => 'owner/repo-' . $i,
+				'private'        => false,
+				'default_branch' => 'main',
+			);
+		}
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				array(
+					'response' => array( 'code' => 200 ),
+					'body'     => '{"type":"User","login":"owner"}',
+				),
+				array(
+					'response' => array( 'code' => 200 ),
+					// phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- WordPress is not loaded in unit tests.
+					'body'     => json_encode( $first_browse_page, JSON_THROW_ON_ERROR ),
+				),
+				array(
+					'response' => array( 'code' => 200 ),
+					'body'     => '[]',
+				),
+			)
+		);
+		$browse_guard = $this->provider( static fn (): bool => count( \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() ) < 2 );
+		try {
+			$browse_guard->browse_repositories( \RAN\RepositoryProvider\RepositoryBrowseRequest::public_owner( 'owner' ) );
+			self::fail( 'Selection loss during repository pagination must not return partial results.' );
+		} catch ( RuntimeException $failure ) {
+			self::assertSame( 'GitHub provider operation is unavailable.', $failure->getMessage() );
+			self::assertSame( 0, $failure->getCode() );
+		}
+		self::assertCount( 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+
+		// prepare_archive() handles a credential array without a secret key cleanly without PHP warning.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_response( true ),
+				array(
+					'response' => array( 'code' => 200 ),
+					'body'     => str_repeat( 'a', 40 ),
+				),
+			)
+		);
+		$missing_secret_lookups = 0;
+		$missing_secret_store   = $this->createMock( ProviderCredentialStore::class );
+		$missing_secret_store->method( 'credential_material' )->willReturnCallback(
+			static function () use ( &$missing_secret_lookups ): array {
+				++$missing_secret_lookups;
+				// First two lookups satisfy repository() and current_branch_head(); third lookup exercises archive_authorizer().
+				return $missing_secret_lookups < 3
+					? array(
+						'id'     => 'broken',
+						'secret' => 'synthetic-token',
+					)
+					: array( 'id' => 'broken' );
+			}
+		);
+		$authorizer_provider = $this->provider( static fn (): bool => true, $missing_secret_store );
+		try {
+			$authorizer_provider->prepare_archive( new ArchiveRequest( new RepositoryReference( 'owner/example', '42', true, 'broken' ), 'main' ) );
+			self::fail( 'Missing secret key must fail closed without emitting a PHP warning.' );
+		} catch ( RuntimeException $failure ) {
+			self::assertSame( 'The selected GitHub credential is not configured.', $failure->getMessage() );
+			self::assertSame( 3, $missing_secret_lookups );
 		}
 
 		// Selection loss mid-pagination propagates the guard failure instead of returning a partial branch list.

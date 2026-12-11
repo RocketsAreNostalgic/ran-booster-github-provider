@@ -17,6 +17,10 @@ use RAN\RepositoryProvider\WebhookNormalizer as WebhookNormalizerContract;
 use RAN\RepositoryProvider\WebhookRejected;
 use RAN\RepositoryProvider\WebhookRequest;
 
+/**
+ * GitHub inbound webhook verifier, push/ping event normalizer, and site-wide
+ * webhook readiness diagnostic for Booster Provider API 15.
+ */
 final readonly class WebhookNormalizer implements WebhookNormalizerContract {
 	private const MAX_EVENT_BYTES    = 64;
 	private const MAX_DELIVERY_BYTES = 191;
@@ -45,12 +49,13 @@ final readonly class WebhookNormalizer implements WebhookNormalizerContract {
 					'This check is not scoped to the repository selected above. Save a GitHub webhook secret before sending a provider delivery.'
 				);
 			}
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $exception ) {
 			return new ProviderDiagnosticResult(
 				ProviderDiagnosticResult::FAILED,
 				'gh.webhook.configuration_unavailable',
 				'Site-wide Push-to-Deploy check: GitHub webhook configuration could not be read.',
-				'Check the credential sidecar and save the GitHub webhook configuration again.'
+				'Check the credential sidecar and save the GitHub webhook configuration again.',
+				$exception
 			);
 		}
 

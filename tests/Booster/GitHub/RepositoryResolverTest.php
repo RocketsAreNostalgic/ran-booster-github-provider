@@ -9,6 +9,7 @@ require_once __DIR__ . '/Support/RepositoryResolverWordPressFunctions.php';
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use RAN\BoosterGitHubProvider\V1\GitHubHttpClient;
 use RAN\BoosterGitHubProvider\V1\GitHubProvider;
 use RAN\BoosterGitHubProvider\V1\RepositoryBrowser;
 use RAN\RepositoryProvider\ProviderCode;
@@ -112,7 +113,7 @@ final class RepositoryResolverTest extends TestCase {
 		self::assertSame(
 			array(
 				'Accept'               => 'application/vnd.github+json',
-				'X-GitHub-Api-Version' => RepositoryBrowser::API_VERSION,
+				'X-GitHub-Api-Version' => GitHubHttpClient::API_VERSION,
 				'User-Agent'           => 'RAN-Booster',
 			),
 			$requests[0]['arguments']['headers']
@@ -225,7 +226,7 @@ final class RepositoryResolverTest extends TestCase {
 	}
 
 	public function test_anonymous_lookup_carries_only_valid_numeric_rate_limit_facts(): void {
-		foreach ( array( array( '120', '2000000000', 120, 2000000000 ), array( 'header-canary', '999999999999999999999999', null, null ), array( '0', '-1', null, null ), array( '86401', '1', null, 1 ) ) as $facts ) {
+		foreach ( array( array( '120', '2000000000', 120, 2000000000 ), array( 'header-canary', '999999999999999999999999', null, null ), array( '0', '-1', null, null ), array( '86401', '1', 86400, 1 ) ) as $facts ) {
 			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset(
 				$this->error_response(
 					403,
@@ -747,26 +748,23 @@ final class RepositoryResolverTest extends TestCase {
 	}
 
 	/** @return array<string, array{mixed}> */
+	/** @return array<string, array{int|string}> */
 	public static function unproven_path_access_probes(): array {
 		return array(
 			'probe also 404'           => array( 404 ),
 			'probe forbidden'          => array( 403 ),
-			'probe rate limited'       => array( 429 ),
-			'probe server error'       => array( 503 ),
-			'probe transport failure'  => array( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_request_failed' ) ),
 			'probe is not a list'      => array( 'not_a_list' ),
 			'probe entry is malformed' => array( 'malformed_entry' ),
 		);
 	}
 
 	#[DataProvider( 'unproven_path_access_probes' )]
-	public function test_a_credentialed_path_404_is_not_absence_until_access_is_proven( mixed $probe ): void {
+	public function test_a_credentialed_path_404_is_not_absence_until_access_is_proven( int|string $probe ): void {
 		foreach ( array( false, true ) as $is_private ) {
 			$reply = match ( true ) {
 				is_int( $probe ) => $this->error_response( $probe, array() ),
 				'not_a_list' === $probe => $this->response( 200, array( 'message' => 'not a list' ) ),
-				'malformed_entry' === $probe => $this->response( 200, array( array( 'name' => 'other' ) ) ),
-				default => $probe,
+				default => $this->response( 200, array( array( 'name' => 'other' ) ) ),
 			};
 			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue( array( $this->error_response( 404, array() ), $reply ) );
 			$browser = new RepositoryBrowser( new RepositoryResolverSecretsStub( array( 'read-profile' => self::TOKEN ) ) );
@@ -783,6 +781,37 @@ final class RepositoryResolverTest extends TestCase {
 				self::assertStringNotContainsString( 'upstream-response-canary', $exception->getMessage() );
 				self::assertCount( 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 			}
+		}
+	}
+
+	/** @return array<string, array{int|\RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError, string, ?int}> */
+	public static function transient_path_access_probes(): array {
+		return array(
+			'probe rejected credential' => array( 401, 'credential_rejected', 401 ),
+			'probe rate limited'        => array( 429, 'rate_limited', 429 ),
+			'probe server error'        => array( 503, 'http_5xx', 503 ),
+			'probe transport failure'   => array( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_request_failed' ), 'transport_other', null ),
+		);
+	}
+
+	#[DataProvider( 'transient_path_access_probes' )]
+	public function test_transient_or_auth_path_probe_errors_surface_their_real_failure_instead_of_404(
+		int|\RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError $probe,
+		string $expected_reason,
+		?int $expected_status
+	): void {
+		$reply = is_int( $probe ) ? $this->error_response( $probe, array() ) : $probe;
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue( array( $this->error_response( 404, array() ), $reply ) );
+		$browser = new RepositoryBrowser( new RepositoryResolverSecretsStub( array( 'read-profile' => self::TOKEN ) ) );
+		try {
+			$browser->path_exists( 'owner/example', str_repeat( 'a', 40 ), 'packages/example', 'read-profile', true );
+			self::fail( 'Transient or auth probe failure must not report path absence.' );
+		} catch ( RuntimeException $exception ) {
+			$failure = ProviderFailure::carried( $exception );
+			self::assertNotNull( $failure );
+			self::assertSame( $expected_reason, $failure->reason );
+			self::assertSame( $expected_status, $failure->http_status );
+			self::assertCount( 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 		}
 	}
 
@@ -931,10 +960,7 @@ final class RepositoryResolverTest extends TestCase {
 			'readable branch'     => array( 200, '[{"name":"main","commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]', true ),
 			'branch reappeared'   => array( 200, '[{"name":"deleted","commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]', false ),
 			'metadata only'       => array( 404, '{"message":"upstream-response-canary"}', false ),
-			'rejected credential' => array( 401, '[]', false ),
 			'denied contents'     => array( 403, '[]', false ),
-			'rate limited'        => array( 429, '[]', false ),
-			'unavailable'         => array( 503, '[]', false ),
 			'redirect'            => array( 301, '[]', false ),
 			'not modified'        => array( 304, '[]', false ),
 			'not a list'          => array( 200, '{}', false ),
@@ -947,16 +973,104 @@ final class RepositoryResolverTest extends TestCase {
 		);
 	}
 
-	public function test_branch_access_probe_transport_failure_does_not_prove_absence(): void {
-		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
-			array( $this->error_response( 404, array() ), new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'transport-canary' ) )
+	public function test_branch_access_probe_transient_and_auth_failures_surface_their_real_cause(): void {
+		foreach ( array(
+			'rejected credential' => array( $this->error_response( 401, array() ), 'credential_rejected', 401 ),
+			'rate limited'        => array( $this->error_response( 429, array( 'retry-after' => '60' ) ), 'rate_limited', 429 ),
+			'server error'        => array( $this->error_response( 503, array() ), 'http_5xx', 503 ),
+			'transport failure'   => array( new \RAN\BoosterGitHubProvider\V1\RepositoryResolverWpError( 'http_request_failed' ), 'transport_other', null ),
+		) as $label => list( $probe, $expected_reason, $expected_status ) ) {
+			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+				array( $this->error_response( 404, array() ), $probe )
+			);
+			try {
+				( new RepositoryBrowser( new RepositoryResolverSecretsStub() ) )->current_branch_head( 'owner/example', 'deleted' );
+				self::fail( 'Probe failure must not resolve branch: ' . $label );
+			} catch ( RuntimeException $failure ) {
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried, $label );
+				self::assertSame( $expected_reason, $carried->reason, $label );
+				self::assertSame( $expected_status, $carried->http_status, $label );
+			}
+		}
+	}
+
+	public function test_public_browse_reports_owner_not_found_and_validates_account_login_and_preserves_sso_and_secondary_rate_limit(): void {
+		$browser = new RepositoryBrowser( new RepositoryResolverSecretsStub( array( 'read-profile' => self::TOKEN ) ) );
+
+		// Unknown owner 404 emits owner_not_found instead of repository_not_found_or_no_access.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset( $this->error_response( 404, array() ) );
+		try {
+			$browser->browse( RepositoryBrowseRequest::public_owner( 'nonexistent-owner' ) );
+			self::fail( 'Unknown public owner must fail.' );
+		} catch ( ProviderRequestFailed $exception ) {
+			self::assertSame( 'owner_not_found', $exception->failure->reason );
+			self::assertSame( 404, $exception->failure->http_status );
+		}
+
+		// Invalid account login in GET /users/{owner} fails closed before requesting repos.
+		foreach ( array( '../evil', 'bad--owner', 'owner/repo', '' ) as $bad_login ) {
+			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+				array(
+					$this->response(
+						200,
+						array(
+							'type'  => 'User',
+							'login' => $bad_login,
+						)
+					),
+					$this->response( 200, array() ),
+				)
+			);
+			try {
+				$browser->browse( RepositoryBrowseRequest::public_owner( 'octocat' ) );
+				self::fail( 'Invalid account login must fail closed: ' . $bad_login );
+			} catch ( ProviderRequestFailed $exception ) {
+				self::assertSame( 'response_invalid', $exception->failure->reason );
+				self::assertCount( 1, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
+			}
+		}
+
+		// X-GitHub-SSO on 403 attaches github.sso_required source_code without leaking URL.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset(
+			$this->error_response(
+				403,
+				array( 'X-GitHub-SSO' => 'required; url=https://github.com/orgs/secret-org/sso?authorization_request=sso_canary' )
+			)
 		);
 		try {
-			( new RepositoryBrowser( new RepositoryResolverSecretsStub() ) )->current_branch_head( 'owner/example', 'deleted' );
-			self::fail( 'Transport failure must not prove branch absence.' );
-		} catch ( RuntimeException $failure ) {
-			self::assertSame( 404, $failure->getCode() );
-			self::assertSame( 'repository_not_found_or_no_access', ProviderFailure::carried( $failure )?->reason );
+			$browser->repository( 'owner/example', 'read-profile' );
+			self::fail( 'SSO-challenged 403 must fail.' );
+		} catch ( ProviderRequestFailed $exception ) {
+			self::assertSame( 'permission_denied', $exception->failure->reason );
+			self::assertSame( 'github.sso_required', $exception->failure->source_code );
+			self::assertStringNotContainsString( 'sso_canary', $exception->getMessage() );
+		}
+
+		// Secondary rate limit on 403 + Retry-After emits rate_limited_secondary with retry_after.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_reset(
+			$this->error_response( 403, array( 'Retry-After' => ' 90 ' ) )
+		);
+		try {
+			$browser->repository( 'owner/example', 'read-profile' );
+			self::fail( 'Secondary rate limit must fail.' );
+		} catch ( ProviderRequestFailed $exception ) {
+			self::assertSame( 'rate_limited_secondary', $exception->failure->reason );
+			self::assertSame( 90, $exception->failure->retry_after );
+		}
+
+		// Exhausted browse capacity before page 1 throws ProviderRequestFailed('http_timeout', 503) instead of bare RuntimeException.
+		$exhausted = RepositoryBrowseRequest::accessible( 'read-profile' );
+		for ( $call = 0; $call < RepositoryBrowseRequest::MAX_REMOTE_CALLS; ++$call ) {
+			$exhausted->claim_remote_call();
+		}
+		try {
+			$browser->browse( $exhausted );
+			self::fail( 'Empty partial browse must throw ProviderRequestFailed.' );
+		} catch ( ProviderRequestFailed $exception ) {
+			self::assertSame( 503, $exception->getCode() );
+			self::assertSame( 'http_timeout', $exception->failure->reason );
+			self::assertSame( 503, $exception->failure->http_status );
 		}
 	}
 

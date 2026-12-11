@@ -136,11 +136,11 @@ final class PublicReleaseResultMappingTest extends TestCase {
 		}
 	}
 
-	public function test_missing_public_registrar_method_keeps_the_unavailable_failure(): void {
+	public function test_missing_public_registrar_method_preserves_incompatible_registrar_error(): void {
 		$provider = GitHubProvider::create( new RepositoryResolverSecretsStub(), new EmptyAuthenticatedWebhookDeliveryEvidenceReader(), new \stdClass() );
 		$this->expectException( \RuntimeException::class );
-		$this->expectExceptionCode( 503 );
-		$this->expectExceptionMessage( 'GitHub release candidate listing is unavailable.' );
+		$this->expectExceptionCode( 0 );
+		$this->expectExceptionMessage( 'The public release registrar is incompatible.' );
 		$provider->list_release_candidates( 'plugin', new RepositoryReference( 'owner/example', '123456789', false, null ), 'stable' );
 	}
 
@@ -187,17 +187,20 @@ final class PublicReleaseResultMappingTest extends TestCase {
 		}
 	}
 
-	public function test_acquisition_maps_a_deleted_or_changed_release_to_an_invalid_release_rejection(): void {
+	public function test_acquisition_maps_deleted_release_to_invalid_and_changed_release_to_changed(): void {
 		$repository  = new RepositoryReference( 'owner/example', '123456789', false, null );
 		$fingerprint = 'v2:' . str_repeat( 'b', 64 );
-		foreach ( array( 'release_unavailable', 'release_changed' ) as $code ) {
+		foreach ( array(
+			'release_unavailable' => RepositoryReleaseAcquisitionRejected::INVALID_RELEASE,
+			'release_changed'     => RepositoryReleaseAcquisitionRejected::CHANGED,
+		) as $code => $expected_reason ) {
 			foreach ( array( 'not_applicable', 'complete' ) as $cleanup ) {
 				$provider = $this->provider( new PublicReleaseSourceFixture( $this->listing(), array(), $this->envelope( false, $code, null, $cleanup ) ) );
 				try {
 					$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
 					self::fail( 'A ' . $code . ' acquisition was not rejected.' );
 				} catch ( RepositoryReleaseAcquisitionRejected $failure ) {
-					self::assertSame( RepositoryReleaseAcquisitionRejected::INVALID_RELEASE, $failure->reason, $code . ':' . $cleanup );
+					self::assertSame( $expected_reason, $failure->reason, $code . ':' . $cleanup );
 				}
 			}
 		}
@@ -351,7 +354,7 @@ final class PublicReleaseResultMappingTest extends TestCase {
 			$provider->acquire_release( 'plugin', new RepositoryReference( 'owner/example', '123456789', false, null ), '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' );
 			self::fail( 'A reordered release-change failure was not mapped.' );
 		} catch ( RepositoryReleaseAcquisitionRejected $failure ) {
-			self::assertSame( RepositoryReleaseAcquisitionRejected::INVALID_RELEASE, $failure->reason );
+			self::assertSame( RepositoryReleaseAcquisitionRejected::CHANGED, $failure->reason );
 		}
 	}
 
@@ -494,22 +497,199 @@ final class PublicReleaseResultMappingTest extends TestCase {
 		}
 	}
 
-	public function test_listing_retry_clamp_does_not_change_inspection_or_acquisition(): void {
-		$result                = $this->envelope( false, 'rate_limited', null );
+	public function test_oversized_retry_after_clamps_consistently_across_inspection_and_acquisition(): void {
+		$result                = $this->envelope( false, 'rate_limited', null, 'complete' );
 		$result['retry_after'] = 86401;
 		$provider              = $this->provider( new PublicReleaseSourceFixture( $this->listing(), $result, $result ) );
 		$repository            = new RepositoryReference( 'owner/example', '123456789', false, null );
-		foreach ( array( 'inspect', 'acquire' ) as $operation ) {
+		foreach ( array( 'inspect', 'acquire', 'acquire_one_shot' ) as $operation ) {
 			try {
 				if ( 'inspect' === $operation ) {
 					$provider->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
-				} else {
+				} elseif ( 'acquire' === $operation ) {
 					$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' );
+				} else {
+					$provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
 				}
-				self::fail( 'Other operations must retain their strict retry validation.' );
-			} catch ( \RuntimeException $failure ) {
-				self::assertNotInstanceOf( RepositoryReleaseReadUnavailable::class, $failure );
+				self::fail( 'Oversized rate limit must still throw RepositoryReleaseReadUnavailable for ' . $operation . '.' );
+			} catch ( RepositoryReleaseReadUnavailable $failure ) {
+				$carried = ProviderFailure::carried( $failure );
+				self::assertNotNull( $carried, $operation );
+				self::assertSame( 'rate_limited', $carried->reason, $operation );
+				self::assertSame( 86400, $carried->retry_after, $operation );
+				self::assertSame( 'release_updater.rate_limited', $carried->source_code, $operation );
 			}
+		}
+	}
+
+	public function test_acquire_release_and_inspect_release_preserve_parity_for_rate_limit_asset_failures_and_tag_mismatch(): void {
+		$repository  = new RepositoryReference( 'owner/example', '123456789', false, null );
+		$fingerprint = 'v2:' . str_repeat( 'b', 64 );
+
+		// acquire_release() maps rate_limited with ProviderFailure, retry_after, and source_code.
+		$rate_limited                = $this->envelope( false, 'rate_limited', null, 'complete' );
+		$rate_limited['retry_after'] = 45;
+		try {
+			$this->provider( new PublicReleaseSourceFixture( array(), array(), $rate_limited ) )
+				->acquire_release( 'plugin', $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
+			self::fail( 'acquire_release rate_limited must throw RepositoryReleaseReadUnavailable.' );
+		} catch ( RepositoryReleaseReadUnavailable $failure ) {
+			self::assertSame( 'GitHub release acquisition is rate limited.', $failure->getMessage() );
+			$carried = ProviderFailure::carried( $failure );
+			self::assertNotNull( $carried );
+			self::assertSame( 'rate_limited', $carried->reason );
+			self::assertSame( 45, $carried->retry_after );
+			self::assertSame( 'release_updater.rate_limited', $carried->source_code );
+		}
+
+		// Both inspect_release() and acquire_release() carry ProviderFailure on package_asset_missing / package_asset_ambiguous.
+		foreach ( array(
+			'no_package_zip'        => 'package_asset_missing',
+			'multiple_package_zips' => 'package_asset_ambiguous',
+		) as $reason => $expected ) {
+			$envelope = $this->envelope( false, 'package_incompatible', null, 'complete' ) + array(
+				'rejection' => array(
+					'reason' => $reason,
+					'detail' => null,
+				),
+			);
+			try {
+				$this->provider( new PublicReleaseSourceFixture( array(), $envelope, array() ) )
+					->inspect_release( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+				self::fail( 'inspect_release package_incompatible must reject.' );
+			} catch ( RepositoryReleaseInspectionRejected $rejection ) {
+				self::assertSame( RepositoryReleaseInspectionRejected::INCOMPATIBLE, $rejection->reason );
+				self::assertSame( $expected, $rejection->detail );
+				self::assertSame( $expected, ProviderFailure::carried( $rejection )?->reason );
+			}
+
+			try {
+				$this->provider( new PublicReleaseSourceFixture( array(), array(), $envelope ) )
+					->acquire_release( 'plugin', $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
+				self::fail( 'acquire_release package_incompatible must reject.' );
+			} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+				self::assertSame( RepositoryReleaseAcquisitionRejected::INCOMPATIBLE, $rejection->reason );
+				self::assertSame( $expected, $rejection->detail );
+				self::assertSame( $expected, ProviderFailure::carried( $rejection )?->reason );
+			}
+		}
+
+		// acquire_release() maps tag_mismatch to CHANGED just like acquire_release_one_shot().
+		$tag_mismatch = $this->envelope( false, 'package_incompatible', null, 'complete' ) + array(
+			'rejection' => array(
+				'reason' => 'tag_mismatch',
+				'detail' => null,
+			),
+		);
+		try {
+			$this->provider( new PublicReleaseSourceFixture( array(), array(), $tag_mismatch ) )
+				->acquire_release( 'plugin', $repository, '42', 'v1.2.3', $fingerprint, 'stable' );
+			self::fail( 'acquire_release tag_mismatch must reject as CHANGED.' );
+		} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+			self::assertSame( RepositoryReleaseAcquisitionRejected::CHANGED, $rejection->reason );
+			self::assertNull( $rejection->detail );
+		}
+	}
+
+	public function test_release_methods_preserve_missing_repository_id_and_credential_store_errors_without_503_collapse(): void {
+		$missing_id_repo = new RepositoryReference( 'owner/example', null, false, null );
+		$source          = new PublicReleaseSourceFixture( $this->listing(), array(), array() );
+		$provider        = $this->provider( $source );
+
+		foreach ( array(
+			'list'             => static fn ( GitHubProvider $target ): mixed => $target->list_release_candidates( 'plugin', $missing_id_repo, 'stable' ),
+			'inspect'          => static fn ( GitHubProvider $target ): mixed => $target->inspect_release( 'plugin', $missing_id_repo, '42', 'v1.2.3', 'stable' ),
+			'acquire'          => static fn ( GitHubProvider $target ): mixed => $target->acquire_release( 'plugin', $missing_id_repo, '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' ),
+			'acquire_one_shot' => static fn ( GitHubProvider $target ): mixed => $target->acquire_release_one_shot( 'plugin', $missing_id_repo, '42', 'v1.2.3', 'stable' ),
+		) as $name => $call ) {
+			try {
+				$call( $provider );
+				self::fail( 'Missing provider_repository_id must throw InvalidArgumentException for ' . $name . '.' );
+			} catch ( \InvalidArgumentException $failure ) {
+				self::assertSame( 'The GitHub release service configuration is unavailable.', $failure->getMessage(), $name );
+			}
+		}
+
+		// Credential-store exceptions preserve credential_store_unavailable instead of untyped 503.
+		$broken_store = new class() implements \RAN\RepositoryProvider\ProviderCredentialStore {
+			public function credential_profiles(): array {
+				return array();
+			}
+			public function credential_material( ?string $id = null ): ?array {
+				unset( $id );
+				throw new \RuntimeException( 'sidecar-secret-canary' );
+			}
+			public function has_webhook_profile(): bool {
+				return false;
+			}
+		};
+		$private_repo = new RepositoryReference( 'owner/example', '123456789', true, 'saved-profile' );
+		$registrar    = new class() {
+			public function releases( mixed ...$arguments ): object {
+				$credentials = $arguments[5] ?? null;
+				return new class( $credentials ) {
+					public function __construct( private mixed $credentials ) {}
+					/** @return array<string, mixed> */
+					public function list(): array {
+						if ( is_callable( $this->credentials ) ) {
+							( $this->credentials )();
+						}
+						return array();
+					}
+					/** @return array<string, mixed> */
+					public function inspect( string $id, string $tag ): array {
+						unset( $id, $tag );
+						if ( is_callable( $this->credentials ) ) {
+							( $this->credentials )();
+						}
+						return array();
+					}
+					/** @return array<string, mixed> */
+					public function acquire( string $id, string $tag, ?string $fingerprint = null ): array {
+						unset( $id, $tag, $fingerprint );
+						if ( is_callable( $this->credentials ) ) {
+							( $this->credentials )();
+						}
+						return array();
+					}
+				};
+			}
+		};
+		$guarded      = GitHubProvider::create( $broken_store, new EmptyAuthenticatedWebhookDeliveryEvidenceReader(), $registrar );
+		self::assertInstanceOf( GitHubProvider::class, $guarded );
+
+		foreach ( array(
+			'list'             => static fn ( GitHubProvider $target ): mixed => $target->list_release_candidates( 'plugin', $private_repo, 'stable' ),
+			'inspect'          => static fn ( GitHubProvider $target ): mixed => $target->inspect_release( 'plugin', $private_repo, '42', 'v1.2.3', 'stable' ),
+			'acquire'          => static fn ( GitHubProvider $target ): mixed => $target->acquire_release( 'plugin', $private_repo, '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' ),
+			'acquire_one_shot' => static fn ( GitHubProvider $target ): mixed => $target->acquire_release_one_shot( 'plugin', $private_repo, '42', 'v1.2.3', 'stable' ),
+		) as $name => $call ) {
+			try {
+				$call( $guarded );
+				self::fail( 'Credential store failure must surface RepositoryReleaseReadUnavailable for ' . $name . '.' );
+			} catch ( RepositoryReleaseReadUnavailable $failure ) {
+				self::assertSame( 'credential_store_unavailable', ProviderFailure::carried( $failure )?->reason, $name );
+				self::assertStringNotContainsString( 'sidecar-secret-canary', $failure->getMessage(), $name );
+			}
+		}
+
+		// Non-unknown-named-parameter Errors inside registrar->releases() are not silently double-invoked.
+		$error_registrar = new class() {
+			public int $calls = 0;
+			public function releases( mixed ...$arguments ): object {
+				unset( $arguments );
+				++$this->calls;
+				throw new \TypeError( 'Registrar internal type failure.' );
+			}
+		};
+		$error_provider  = GitHubProvider::create( new RepositoryResolverSecretsStub(), new EmptyAuthenticatedWebhookDeliveryEvidenceReader(), $error_registrar );
+		self::assertInstanceOf( GitHubProvider::class, $error_provider );
+		try {
+			$error_provider->inspect_release( 'plugin', new RepositoryReference( 'owner/example', '123456789', false, null ), '42', 'v1.2.3', 'stable' );
+			self::fail( 'Internal registrar TypeError must propagate without retrying.' );
+		} catch ( \TypeError $error ) {
+			self::assertSame( 'Registrar internal type failure.', $error->getMessage() );
+			self::assertSame( 1, $error_registrar->calls );
 		}
 	}
 
@@ -1027,6 +1207,66 @@ final class PublicReleaseResultMappingTest extends TestCase {
 		}
 	}
 
+	public function test_superseded_acquisition_reports_cleanup_failed_when_artifact_discard_fails_or_throws(): void {
+		$repository = new RepositoryReference( 'owner/example', '123456789', false, null );
+		foreach ( array( 'acquire', 'acquire_one_shot' ) as $method ) {
+			foreach ( array( 'returns_false', 'throws' ) as $failure_mode ) {
+				$path = $this->archive();
+				try {
+					$artifact = new PublicReleaseArtifactFixture(
+						$path,
+						'returns_false' === $failure_mode,
+						'throws' === $failure_mode
+					);
+					$active   = true;
+					$source   = new PublicReleaseSourceFixture(
+						$this->listing(),
+						$this->envelope( true, 'release_inspected', $this->facts(), 'complete' ),
+						$this->envelope(
+							true,
+							'release_acquired',
+							array(
+								'artifact' => $artifact,
+								'facts'    => $this->facts(),
+							),
+							'retained'
+						),
+						static function () use ( &$active ): void {
+							// Flip the guard false during acquisition so post-acquire guard check runs with a retained artifact.
+							$active = false;
+						}
+					);
+					$provider = GitHubProvider::create(
+						new RepositoryResolverSecretsStub(),
+						new EmptyAuthenticatedWebhookDeliveryEvidenceReader(),
+						new PublicReleaseRegistrarFixture( $source ),
+						operation_guard: static function () use ( &$active ): bool {
+							return $active;
+						}
+					);
+					self::assertInstanceOf( GitHubProvider::class, $provider );
+
+					try {
+						if ( 'acquire' === $method ) {
+							$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' );
+						} else {
+							$provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+						}
+						self::fail( 'Failed discard during superseded ' . $method . ' (' . $failure_mode . ') must throw cleanup_failed.' );
+					} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+						self::assertSame( RepositoryReleaseAcquisitionRejected::CLEANUP_FAILED, $rejection->reason, $method . ':' . $failure_mode );
+						self::assertStringNotContainsString( 'discard-exception-canary', $rejection->getMessage(), $method . ':' . $failure_mode );
+					}
+					self::assertSame( 1, $artifact->discard_calls, $method . ':' . $failure_mode );
+				} finally {
+					if ( is_file( $path ) ) {
+						unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Exact temporary structural-artifact fixture fallback cleanup.
+					}
+				}
+			}
+		}
+	}
+
 	private function provider( PublicReleaseSourceFixture $source ): GitHubProvider {
 		return GitHubProvider::create( new RepositoryResolverSecretsStub(), new EmptyAuthenticatedWebhookDeliveryEvidenceReader(), new PublicReleaseRegistrarFixture( $source ) ); }
 	/**
@@ -1112,7 +1352,12 @@ final class PublicReleaseSourceFixture {
 	 * @param array<array-key,mixed> $inspect
 	 * @param array<array-key,mixed> $release_list
 	 */
-	public function __construct( private array $release_list, private array $inspect, private array $acquire ) {}
+	public function __construct(
+		private array $release_list,
+		private array $inspect,
+		private array $acquire,
+		private ?\Closure $on_acquire = null
+	) {}
 	/**
 	 * @return array<array-key,mixed>
 	 */
@@ -1135,16 +1380,26 @@ final class PublicReleaseSourceFixture {
 	public function acquire( string $id, string $tag, ?string $fingerprint = null ): array {
 		++$this->acquire_calls;
 		$this->last_acquire_fingerprint = $fingerprint;
+		if ( null !== $this->on_acquire ) {
+			( $this->on_acquire )();
+		}
 		return $this->acquire; }
 }
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- This concrete public-artifact test double belongs beside the custody or mapping contract it exercises.
 final class PublicReleaseArtifactFixture {
 	public int $discard_calls = 0;
 
-	public function __construct( private string $path, private bool $fail_first_discard = false ) {} public function inspect( callable $reader ): mixed {
+	public function __construct(
+		private string $path,
+		private bool $fail_first_discard = false,
+		private bool $throw_on_discard = false
+	) {} public function inspect( callable $reader ): mixed {
 		return $reader( $this->path );
 	} public function discard(): bool {
 		++$this->discard_calls;
+		if ( $this->throw_on_discard ) {
+			throw new \RuntimeException( 'discard-exception-canary' );
+		}
 		if ( $this->fail_first_discard && 1 === $this->discard_calls ) {
 			return false;
 		}

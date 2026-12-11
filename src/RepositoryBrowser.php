@@ -31,12 +31,10 @@ use RuntimeException;
  */
 class RepositoryBrowser {
 
-	const API_URL          = 'https://api.github.com/user/repos';
-	const PUBLIC_API_BASE  = 'https://api.github.com';
-	const API_VERSION      = '2022-11-28';
-	const PER_PAGE         = 30;
-	const BRANCH_PER_PAGE  = 100;
-	const HTTP_DATE_FORMAT = 'D, d M Y H:i:s \G\M\T';
+	const API_URL         = 'https://api.github.com/user/repos';
+	const PUBLIC_API_BASE = 'https://api.github.com';
+	const PER_PAGE        = 30;
+	const BRANCH_PER_PAGE = 100;
 
 	private ProviderCredentialStore $credentials;
 
@@ -92,12 +90,12 @@ class RepositoryBrowser {
 			$this->fail_request( 'credential_rejected', $status );
 		}
 
-		if ( 'rate_limited' === $classification ) {
-			$this->fail_request( 'rate_limited', $status, $response );
+		if ( in_array( $classification, array( 'rate_limited', 'rate_limited_secondary' ), true ) ) {
+			$this->fail_request( $classification, $status, $response );
 		}
 
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', $status );
+			$this->fail_request( 'permission_denied', $status, source_code: $this->sso_source_code( $response, $status ) );
 		}
 
 		if ( 'not_found' === $classification ) {
@@ -186,12 +184,12 @@ class RepositoryBrowser {
 		if ( 'credential_rejected' === $classification ) {
 			$this->fail_request( 'credential_rejected', $status );
 		}
-		if ( 'rate_limited' === $classification ) {
+		if ( in_array( $classification, array( 'rate_limited', 'rate_limited_secondary' ), true ) ) {
 			// The retry type stores only a normalized integer delay and fixed message.
-			$this->fail_request( 'rate_limited', $status, $response );
+			$this->fail_request( $classification, $status, $response );
 		}
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', $status );
+			$this->fail_request( 'permission_denied', $status, source_code: $this->sso_source_code( $response, $status ) );
 		}
 		if ( 'not_found' === $classification ) {
 			$reason = $this->repository_contents_readable( $full_name, $ref, $probe_headers ) ? 'ref_not_found' : 'repository_not_found_or_no_access';
@@ -252,13 +250,13 @@ class RepositoryBrowser {
 			$this->fail_request( 'credential_rejected', $status );
 		}
 
-		if ( 'rate_limited' === $classification ) {
+		if ( in_array( $classification, array( 'rate_limited', 'rate_limited_secondary' ), true ) ) {
 			// The retry type stores only a normalized integer delay and fixed message.
-			$this->fail_request( 'rate_limited', $status, $response );
+			$this->fail_request( $classification, $status, $response );
 		}
 
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', $status );
+			$this->fail_request( 'permission_denied', $status, source_code: $this->sso_source_code( $response, $status ) );
 		}
 
 		if ( 'not_found' === $classification ) {
@@ -332,11 +330,11 @@ class RepositoryBrowser {
 		if ( 'credential_rejected' === $classification ) {
 			$this->fail_request( 'credential_rejected', $status );
 		}
-		if ( 'rate_limited' === $classification ) {
-			$this->fail_request( 'rate_limited', $status, $response );
+		if ( in_array( $classification, array( 'rate_limited', 'rate_limited_secondary' ), true ) ) {
+			$this->fail_request( $classification, $status, $response );
 		}
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', $status );
+			$this->fail_request( 'permission_denied', $status, source_code: $this->sso_source_code( $response, $status ) );
 		}
 		if ( 'ok' !== $classification ) {
 			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), $status >= 400 && $status <= 599 ? $status : null );
@@ -397,12 +395,12 @@ class RepositoryBrowser {
 			return $this->validation_failure( 'invalid', $expired ? 'credential_expired' : 'credential_rejected', 401, null, $expired ? $expires_at : null );
 		}
 
-		if ( 'rate_limited' === $classification ) {
-			return $this->validation_failure( 'rate_limited', 'rate_limited', $status, $response );
+		if ( in_array( $classification, array( 'rate_limited', 'rate_limited_secondary' ), true ) ) {
+			return $this->validation_failure( 'rate_limited', $classification, $status, $response );
 		}
 
 		if ( 'permission_denied' === $classification ) {
-			return $this->validation_failure( 'invalid', 'permission_denied', 403 );
+			return $this->validation_failure( 'invalid', 'permission_denied', 403, source_code: $this->sso_source_code( $response, $status ) );
 		}
 
 		if ( 'ok' !== $classification ) {
@@ -425,9 +423,8 @@ class RepositoryBrowser {
 	 * @param array<string, mixed> $response WordPress HTTP response.
 	 */
 	private function credential_expiry_report( array $response ): CredentialExpiryReport {
-		$value = wp_remote_retrieve_header( $response, 'GitHub-Authentication-Token-Expiration' );
-		if ( ! is_string( $value )
-			|| '' === $value
+		$value = GitHubHttpClient::response_header( $response, 'GitHub-Authentication-Token-Expiration' );
+		if ( '' === $value
 			|| strlen( $value ) > 64
 			|| 1 === preg_match( '/[\x00-\x1F\x7F]/', $value )
 		) {
@@ -593,12 +590,16 @@ class RepositoryBrowser {
 			$headers['Authorization'] = 'Bearer ' . $token;
 		}
 
-		$account         = $this->browse_request(
+		$account      = $this->browse_request(
 			self::PUBLIC_API_BASE . '/users/' . rawurlencode( $owner ),
 			$headers,
-			$request
+			$request,
+			not_found_reason: 'owner_not_found'
 		);
-		$account_type    = is_string( $account['type'] ?? null ) ? $account['type'] : '';
+		$account_type = is_string( $account['type'] ?? null ) ? $account['type'] : '';
+		if ( array_key_exists( 'login', $account ) && ! GitHubRepositoryIdentity::is_valid_owner( $account['login'] ) ) {
+			$this->fail_request( 'response_invalid' );
+		}
 		$canonical_owner = is_string( $account['login'] ?? null ) ? $account['login'] : $owner;
 
 		if ( 'Organization' === $account_type ) {
@@ -624,6 +625,7 @@ class RepositoryBrowser {
 		$had_invalid_items = false;
 
 		for ( $page = 1; ; ++$page ) {
+			$this->assert_operation?->__invoke();
 			if ( ! $request->has_capacity() ) {
 				return $this->partial_browse_result( $repositories, 503 );
 			}
@@ -633,6 +635,7 @@ class RepositoryBrowser {
 			try {
 				$items = $this->browse_request( $url, $headers, $request, true );
 			} catch ( RuntimeException | InvalidArgumentException $exception ) {
+				$this->assert_operation?->__invoke();
 				if ( array() === $repositories
 					|| ( $public_only
 						&& null !== $request->get_credential_id()
@@ -673,7 +676,7 @@ class RepositoryBrowser {
 	 * @param-out ?bool $has_next_page
 	 * @return array<array-key,mixed>
 	 */
-	private function browse_request( string $url, #[\SensitiveParameter] array $headers, RepositoryBrowseRequest|RepositoryBranchListRequest $request, bool $expect_list = false, ?bool &$has_next_page = null ): array {
+	private function browse_request( string $url, #[\SensitiveParameter] array $headers, RepositoryBrowseRequest|RepositoryBranchListRequest $request, bool $expect_list = false, ?bool &$has_next_page = null, string $not_found_reason = 'repository_not_found_or_no_access' ): array {
 		$response = $this->guarded_get(
 			$url,
 			GitHubHttpClient::build_request_args(
@@ -702,14 +705,14 @@ class RepositoryBrowser {
 		if ( 'credential_rejected' === $classification ) {
 			$this->fail_request( 'credential_rejected', $status );
 		}
-		if ( 'rate_limited' === $classification ) {
-			$this->fail_request( 'rate_limited', $status, $response );
+		if ( in_array( $classification, array( 'rate_limited', 'rate_limited_secondary' ), true ) ) {
+			$this->fail_request( $classification, $status, $response );
 		}
 		if ( 'permission_denied' === $classification ) {
-			$this->fail_request( 'permission_denied', $status );
+			$this->fail_request( 'permission_denied', $status, source_code: $this->sso_source_code( $response, $status ) );
 		}
 		if ( 'not_found' === $classification ) {
-			$this->fail_request( 'repository_not_found_or_no_access', $status );
+			$this->fail_request( $not_found_reason, $status );
 		}
 		if ( 'ok' !== $classification ) {
 			$this->fail_request( GitHubHttpClient::http_failure_reason( $status ), $status >= 400 && $status <= 599 ? $status : null );
@@ -756,8 +759,10 @@ class RepositoryBrowser {
 	/** @param list<RepositoryDescriptor> $repositories */
 	private function partial_browse_result( array $repositories, int $status, ?\Throwable $exception = null ): RepositoryBrowseResult {
 		if ( array() === $repositories ) {
-			// Status is an internal fixed integer; the message is fixed and redacted.
-			throw new RuntimeException( 'GitHub repository browsing could not continue safely.', $status );
+			if ( null !== $exception && null !== ProviderFailure::carried( $exception ) ) {
+				throw $exception;
+			}
+			$this->fail_request( 'http_timeout', $status >= 400 && $status <= 599 ? $status : null );
 		}
 
 		$this->sort_repositories( $repositories );
@@ -803,13 +808,28 @@ class RepositoryBrowser {
 	/** @param array<string, string> $headers */
 	private function repository_contents_readable( string $full_name, string $ref, #[\SensitiveParameter] array $headers ): bool {
 		// Metadata access alone does not prove Contents permission on a private repository.
-		$probe    = $this->guarded_get(
+		$probe = $this->guarded_get(
 			self::PUBLIC_API_BASE . '/repos/' . $this->encode_repository_name( $full_name ) . '/branches?per_page=1',
 			GitHubHttpClient::build_request_args( 15, $headers, 65536 )
 		);
-		$branches = ! is_wp_error( $probe ) && 200 === (int) wp_remote_retrieve_response_code( $probe )
-			? json_decode( wp_remote_retrieve_body( $probe ) )
-			: null;
+		if ( is_wp_error( $probe ) ) {
+			$this->fail_request( GitHubHttpClient::transport_reason( $probe ), source_code: GitHubHttpClient::http_source_code( $probe ) );
+		}
+		$status         = (int) wp_remote_retrieve_response_code( $probe );
+		$classification = GitHubHttpClient::classify_status( $status, $probe );
+		if ( 'credential_rejected' === $classification ) {
+			$this->fail_request( 'credential_rejected', $status );
+		}
+		if ( in_array( $classification, array( 'rate_limited', 'rate_limited_secondary' ), true ) ) {
+			$this->fail_request( $classification, $status, $probe );
+		}
+		if ( 'http_5xx' === $classification ) {
+			$this->fail_request( 'http_5xx', $status );
+		}
+		if ( 'ok' !== $classification ) {
+			return false;
+		}
+		$branches = json_decode( wp_remote_retrieve_body( $probe ) );
 		return is_array( $branches ) && ( array() === $branches
 			|| ( 1 === count( $branches ) && $branches[0] instanceof \stdClass
 				&& is_string( $branches[0]->name ?? null )
@@ -820,9 +840,14 @@ class RepositoryBrowser {
 				&& 1 === preg_match( '/\A[0-9a-f]{40}\z/iD', $branches[0]->commit->sha ) ) );
 	}
 
+	private function sso_source_code( #[\SensitiveParameter] mixed $response, int $status ): ?string {
+		return GitHubHttpClient::is_sso_required_response( $response, $status ) ? 'github.sso_required' : null;
+	}
+
 	private function fail_request( string $reason, ?int $http_status = null, #[\SensitiveParameter] mixed $response = null, ?string $expires_at = null, #[\SensitiveParameter] ?string $source_code = null ): never {
-		$retry = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_retry_after( $response ) : null;
-		$reset = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_reset_at( $response ) : null;
+		$is_rate_limit = in_array( $reason, array( 'rate_limited', 'rate_limited_secondary' ), true );
+		$retry         = $is_rate_limit ? GitHubHttpClient::rate_limit_retry_after( $response ) : null;
+		$reset         = $is_rate_limit ? GitHubHttpClient::rate_limit_reset_at( $response ) : null;
 		throw new ProviderRequestFailed(
 			new ProviderFailure( $reason, $http_status, $retry, $reset, $expires_at, $source_code )
 		);
@@ -830,8 +855,9 @@ class RepositoryBrowser {
 
 	/** @param 'invalid'|'unavailable'|'rate_limited'|'invalid_response' $factory */
 	private function validation_failure( string $factory, string $reason, ?int $http_status = null, #[\SensitiveParameter] mixed $response = null, ?string $expires_at = null, #[\SensitiveParameter] ?string $source_code = null ): CredentialValidationResult {
-		$retry = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_retry_after( $response ) : null;
-		$reset = 'rate_limited' === $reason ? GitHubHttpClient::rate_limit_reset_at( $response ) : null;
+		$is_rate_limit = in_array( $reason, array( 'rate_limited', 'rate_limited_secondary' ), true );
+		$retry         = $is_rate_limit ? GitHubHttpClient::rate_limit_retry_after( $response ) : null;
+		$reset         = $is_rate_limit ? GitHubHttpClient::rate_limit_reset_at( $response ) : null;
 
 		return CredentialValidationResult::$factory(
 			new ProviderFailure( $reason, $http_status, $retry, $reset, $expires_at, $source_code )
@@ -862,7 +888,7 @@ class RepositoryBrowser {
 	 * @return array<string, string>
 	 */
 	private function request_headers(): array {
-		return GitHubHttpClient::build_headers( api_version: self::API_VERSION );
+		return GitHubHttpClient::build_headers( api_version: GitHubHttpClient::API_VERSION );
 	}
 
 	/** @return array<string, string> */
