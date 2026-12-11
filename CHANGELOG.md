@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.0-beta.33](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/compare/v1.0.0-beta.32...v1.0.0-beta.33) (2026-12-11)
+
+
+### Features
+
+* **provider:** add branch list, one-shot and immutability ([#170](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/170)) ([c9e41f0](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/commit/c9e41f0ec1d9bb93e26d7738cdbfeff6c9fb14d0))
+
+
+### Bug Fixes
+
+* **releases:** adopt shared Core native target validator ([#169](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/169)) ([7514e73](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/commit/7514e7398d177e636094eb345460a27c96c32b98))
+* **releases:** preserve identity mismatch and type mismatch ([#167](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/issues/167)) ([7d3de29](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/commit/7d3de29a491263aefe6bbb5793abfa9e8ff8cb54))
+
 ## [1.0.0-beta.32](https://github.com/RocketsAreNostalgic/ran-booster-github-provider/compare/v1.0.0-beta.31...v1.0.0-beta.32) (2026-11-29)
 
 
