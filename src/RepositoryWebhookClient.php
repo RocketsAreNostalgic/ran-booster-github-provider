@@ -177,7 +177,7 @@ final class RepositoryWebhookClient {
 
 		$remaining = $this->list_matching_hooks( $repository, $callback_url, $token, $deadline, $fine_grained, '', false );
 		if ( $remaining instanceof RepositoryWebhookOperationResult ) {
-			return $this->uncertain( 'remove_readback_unavailable', $hook_id );
+			return $this->remove_readback_unavailable_result( $remaining, $hook_id );
 		}
 		if ( array() !== $remaining ) {
 			return $this->result(
@@ -614,6 +614,43 @@ final class RepositoryWebhookClient {
 	/** Refusal stopped before any remote mutation, so nothing on GitHub changed. */
 	private function refused_before_change( string $code ): RepositoryWebhookOperationResult {
 		return $this->result( 'failed', $code, null, $this->unknown_configuration(), 'unknown', 'Inspect the provider state before retrying; automatic retry is disabled.' );
+	}
+
+	/**
+	 * Keep post-delete readback failure ambiguous while preserving typed transport/rate-limit cause
+	 * and bounded retry guidance within the API 15 `RepositoryWebhookOperationResult` value object.
+	 */
+	private function remove_readback_unavailable_result(
+		RepositoryWebhookOperationResult $readback_failure,
+		string $hook_id
+	): RepositoryWebhookOperationResult {
+		if ( in_array(
+			$readback_failure->code(),
+			array(
+				'http_timeout',
+				'dns_failed',
+				'tls_failed',
+				'blocked_by_site',
+				'transport_other',
+				'rate_limited',
+				'rate_limited_secondary',
+			),
+			true
+		) ) {
+			$detail = $readback_failure->to_array()['remediation'];
+			if ( '' !== $detail ) {
+				return $this->result(
+					'ambiguous',
+					'remove_readback_unavailable',
+					$hook_id,
+					$this->unknown_configuration(),
+					'unknown',
+					'Webhook removal could not be confirmed: ' . $detail
+				);
+			}
+		}
+
+		return $this->uncertain( 'remove_readback_unavailable', $hook_id );
 	}
 
 	private function uncertain( string $code, ?string $hook_id = null ): RepositoryWebhookOperationResult {

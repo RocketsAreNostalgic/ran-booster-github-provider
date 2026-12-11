@@ -899,6 +899,51 @@ final class RepositoryWebhookClientTest extends TestCase {
 		self::assertSame( $code, $result->code() );
 	}
 
+	public function test_delete_readback_failure_preserves_timeout_and_rate_limit_cause_and_retry_guidance(): void {
+		$cases = array(
+			'timeout'              => array(
+				new RepositoryResolverWpError( 'http_request_timed_out', 'cURL error 28: Operation timed out' ),
+				array( 'Webhook removal could not be confirmed:', 'took too long to respond' ),
+			),
+			'secondary rate limit' => array(
+				$this->response( 403, array( 'message' => 'upstream-response-canary' ), array( 'Retry-After' => '120' ) ),
+				array( 'Webhook removal could not be confirmed:', 'rate limited', 'Try again in about 2 minutes.' ),
+			),
+			'primary rate limit'   => array(
+				$this->response( 429, array( 'message' => 'upstream-response-canary' ), array( 'Retry-After' => '45' ) ),
+				array( 'Webhook removal could not be confirmed:', 'rate limited', 'Try again in less than a minute.' ),
+			),
+			'server 503 fallback'  => array(
+				$this->response( 503, array( 'message' => 'upstream-response-canary' ) ),
+				array( 'Inspect the provider state before retrying; automatic retry is disabled.' ),
+			),
+		);
+
+		foreach ( $cases as $label => list( $readback_response, $expected_fragments ) ) {
+			\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+				array(
+					$this->repo_ok(),
+					$this->response( 200, array( $this->hook( 55, self::URL ) ) ),
+					$this->response( 204, array() ),
+					$readback_response,
+				)
+			);
+
+			$result      = ( new RepositoryWebhookClient() )->delete( self::ID, self::REPO, self::URL, self::TOKEN );
+			$remediation = $result->to_array()['remediation'];
+
+			self::assertSame( 'ambiguous', $result->state(), $label );
+			self::assertSame( 'remove_readback_unavailable', $result->code(), $label );
+			self::assertSame( '55', $result->hook_id(), $label );
+			self::assertFalse( $result->confirms_absence(), $label );
+			self::assertLessThanOrEqual( 255, strlen( $remediation ), $label );
+			foreach ( $expected_fragments as $fragment ) {
+				self::assertStringContainsString( $fragment, $remediation, $label );
+			}
+			$this->assert_no_secrets( $result );
+		}
+	}
+
 	/** @param 'upsert'|'check'|'ping'|'delete' $action */
 	private function invoke( string $action ): RepositoryWebhookOperationResult {
 		$client = new RepositoryWebhookClient();

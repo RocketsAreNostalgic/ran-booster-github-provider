@@ -272,4 +272,112 @@ final class ClientConsolidationTest extends TestCase {
 
 		self::assertSame( array(), $found );
 	}
+
+	public function test_duplicate_rate_limit_headers_and_leading_zero_retry_after_parse_under_requests_objects(): void {
+		// Faithful WordPress Requests header dictionary: offsetGet() comma-joins duplicate headers while getValues() exposes individual lines.
+		$primary_response   = array(
+			'headers' => $this->requests_headers(
+				array(
+					'retry-after'           => array( '60', '120' ),
+					'x-ratelimit-reset'     => array( '2000000000', '2000000120' ),
+					'x-ratelimit-remaining' => array( '1', '0' ),
+				)
+			),
+		);
+		$secondary_response = array(
+			'headers' => $this->requests_headers(
+				array(
+					'retry-after'       => array( '60', '120' ),
+					'x-ratelimit-reset' => array( '2000000000', '2000000120' ),
+				)
+			),
+		);
+		self::assertSame( 'rate_limited', GitHubHttpClient::classify_status( 403, $primary_response ) );
+		self::assertSame( 'rate_limited_secondary', GitHubHttpClient::classify_status( 403, $secondary_response ) );
+		self::assertSame( 120, GitHubHttpClient::rate_limit_retry_after( $secondary_response ) );
+		self::assertSame( 2000000000, GitHubHttpClient::rate_limit_reset_at( $secondary_response ) );
+
+		// Comma-joined fallback (no getValues()) still parses duplicate numeric headers without breaking HTTP-date commas.
+		$joined_fallback = array(
+			'headers' => array(
+				'Retry-After'       => '60, 120',
+				'X-RateLimit-Reset' => '2000000000, 2000000120',
+			),
+		);
+		self::assertSame( 'rate_limited_secondary', GitHubHttpClient::classify_status( 403, $joined_fallback ) );
+		self::assertSame( 120, GitHubHttpClient::rate_limit_retry_after( $joined_fallback ) );
+		self::assertSame( 2000000000, GitHubHttpClient::rate_limit_reset_at( $joined_fallback ) );
+
+		$future_http_date = gmdate( 'D, d M Y H:i:s', time() + 90 ) . ' GMT';
+		$date_and_delta   = array(
+			'headers' => array(
+				'Retry-After' => 'Wed, 21 Oct 2015 07:28:00 GMT, ' . $future_http_date,
+			),
+		);
+		$parsed_date_wait = GitHubHttpClient::rate_limit_retry_after( $date_and_delta );
+		self::assertNotNull( $parsed_date_wait );
+		self::assertGreaterThanOrEqual( 1, $parsed_date_wait );
+		self::assertLessThanOrEqual( 95, $parsed_date_wait );
+		self::assertNull(
+			GitHubHttpClient::rate_limit_retry_after(
+				array(
+					'headers' => array(
+						'Retry-After' => 'Wed, 21 Oct 2015 07:28:00 GMT',
+					),
+				)
+			)
+		);
+
+		// Leading zeros in numeric Retry-After normalize before integer validation rather than clamping to 86400.
+		foreach ( array(
+			'000120'                    => 120,
+			'05'                        => 5,
+			'000'                       => null,
+			'00086401'                  => 86400,
+			'0000000000000000000000120' => 120,
+			'000999999999999999999999'  => 86400,
+		) as $raw => $expected ) {
+			$response = array(
+				'headers' => array(
+					'Retry-After' => $raw,
+				),
+			);
+			self::assertSame( $expected, GitHubHttpClient::rate_limit_retry_after( $response ), $raw );
+		}
+	}
+
+	/**
+	 * @param array<string, list<string>> $lines
+	 * @return \ArrayAccess<string, string>
+	 */
+	private function requests_headers( array $lines ): \ArrayAccess {
+		return new class( $lines ) implements \ArrayAccess {
+			/** @param array<string, list<string>> $lines */
+			public function __construct( private array $lines ) {}
+
+			// phpcs:ignore RANOwnedMethods.NamingConventions.ValidMethodName.NotSnakeCase -- Foreign PHP ArrayAccess interface method.
+			public function offsetExists( mixed $offset ): bool {
+				return is_string( $offset ) && isset( $this->lines[ strtolower( $offset ) ] );
+			}
+
+			// phpcs:ignore RANOwnedMethods.NamingConventions.ValidMethodName.NotSnakeCase -- Foreign PHP ArrayAccess interface method.
+			public function offsetGet( mixed $offset ): mixed {
+				return is_string( $offset ) && isset( $this->lines[ strtolower( $offset ) ] )
+					? implode( ',', $this->lines[ strtolower( $offset ) ] )
+					: null;
+			}
+
+			// phpcs:ignore RANOwnedMethods.NamingConventions.ValidMethodName.NotSnakeCase -- Foreign PHP ArrayAccess interface method.
+			public function offsetSet( mixed $offset, mixed $value ): void {}
+
+			// phpcs:ignore RANOwnedMethods.NamingConventions.ValidMethodName.NotSnakeCase -- Foreign PHP ArrayAccess interface method.
+			public function offsetUnset( mixed $offset ): void {}
+
+			/** @return list<string>|null */
+			// phpcs:ignore RANOwnedMethods.NamingConventions.ValidMethodName.NotSnakeCase -- Foreign WordPress Requests Headers contract method.
+			public function getValues( string $key ): ?array {
+				return $this->lines[ strtolower( $key ) ] ?? null;
+			}
+		};
+	}
 }

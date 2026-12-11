@@ -64,6 +64,11 @@ use RAN\RepositoryProvider\WebhookNormalizer as WebhookNormalizerContract;
 use RAN\RepositoryProvider\WebhookRequest;
 use RuntimeException;
 
+/**
+ * First-party GitHub repository provider implementing Booster Provider API 15
+ * resolution, browsing, archive preparation, webhook normalization/management,
+ * and prospective/native release capabilities.
+ */
 final class GitHubProvider implements RepositoryProvider, RepositoryPathInspector, CredentialValidator, CredentialedPublicRepositoryBrowser, RepositoryBranchLister, WebhookNormalizerContract, ProviderCredentialPolicySupplier, RepositoryWebhookSettingsLink, RepositoryWebhookLifecycle, RepositoryReleaseMetadata, RepositoryReleaseCandidateListing, RepositoryReleaseInspector, RepositoryReleaseAcquirer, RepositoryReleaseOneShotAcquirer, RepositoryReleaseNativeTargets {
 	private ProviderMetadata $metadata;
 	private ProviderCredentialStore $credentials;
@@ -451,6 +456,17 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		return $package_type . ':' . ( 'plugin' === $package_type ? ltrim( $identity, '/' ) : $identity );
 	}
 
+	/**
+	 * List GitHub release candidates for a repository and channel.
+	 *
+	 * Preserves operation-guard aborts, missing repository identity configuration errors,
+	 * filesystem checks, and local credential-store/material failures without collapsing
+	 * them into untyped HTTP 503.
+	 *
+	 * @throws InvalidArgumentException           When repository identity configuration is missing or candidate asset names are malformed.
+	 * @throws RepositoryReleaseReadUnavailable   When the filesystem is unsupported, local credentials fail, or the read is rate-limited/unavailable.
+	 * @throws RuntimeException                   When the operation guard aborts, the registrar/source is incompatible, or the response is invalid.
+	 */
 	public function list_release_candidates(
 		string $package_type,
 		RepositoryReference $repository,
@@ -460,8 +476,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		if ( ! $this->ensure_direct_filesystem() ) {
 			$this->filesystem_unsupported( 'listing' );
 		}
-		$store_failed = false;
-		$source       = $this->release_source( $package_type, $repository, $channel, false, $store_failed );
+		$credential_failure = null;
+		$source             = $this->release_source( $package_type, $repository, $channel, false, $credential_failure );
 		if ( ! is_callable( array( $source, 'list' ) ) ) {
 			throw new RuntimeException( 'The public release source is incompatible.' );
 		}
@@ -470,8 +486,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			'GitHub release candidate listing is unavailable.'
 		);
 		$this->assert_operation?->__invoke();
-		if ( $store_failed && $this->failure( $result, 'list', 'credential_unavailable' ) ) {
-			$this->credential_store_unavailable();
+		if ( null !== $credential_failure && $this->failure( $result, 'list', 'credential_unavailable' ) ) {
+			$this->release_credential_unavailable( $credential_failure );
 		}
 		$this->listing_failure( $result );
 		if ( ! $this->success( $result, 'releases_listed', 'not_applicable' )
@@ -533,6 +549,17 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		return new RepositoryReleaseCandidateList( $candidates );
 	}
 
+	/**
+	 * Inspect one exact GitHub release without retaining the temporary archive.
+	 *
+	 * Carries bounded rejection reasons (including `ProviderFailure` for missing or
+	 * ambiguous package assets), clamped rate-limit delays, and local credential failures.
+	 *
+	 * @throws InvalidArgumentException            When repository identity configuration is missing.
+	 * @throws RepositoryReleaseInspectionRejected When the release is invalid, deleted, changed, or incompatible.
+	 * @throws RepositoryReleaseReadUnavailable    When the filesystem is unsupported, repository identity changed, local credentials fail, or the read is rate-limited/unavailable.
+	 * @throws RuntimeException                    When the operation guard aborts, the registrar/source is incompatible, or inspection evidence is invalid.
+	 */
 	public function inspect_release(
 		string $package_type,
 		RepositoryReference $repository,
@@ -549,8 +576,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			$this->filesystem_unsupported( 'inspection' );
 		}
 
-		$store_failed = false;
-		$source       = $this->release_source( $package_type, $repository, $channel, true, $store_failed );
+		$credential_failure = null;
+		$source             = $this->release_source( $package_type, $repository, $channel, true, $credential_failure );
 		if ( ! is_callable( array( $source, 'inspect' ) ) ) {
 			throw new RuntimeException( 'The public release source is incompatible.' );
 		}
@@ -561,8 +588,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		$this->assert_operation?->__invoke();
 		if ( $this->failure( $this->without_rejection( $result )[0], 'inspect', 'invalid_configuration' ) ) {
 			// An older updater runtime rejects the opt-in; inspect again without it.
-			$store_failed = false;
-			$source       = $this->release_source( $package_type, $repository, $channel, false, $store_failed );
+			$credential_failure = null;
+			$source             = $this->release_source( $package_type, $repository, $channel, false, $credential_failure );
 			if ( ! is_callable( array( $source, 'inspect' ) ) ) {
 				throw new RuntimeException( 'The public release source is incompatible.' );
 			}
@@ -573,8 +600,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			$this->assert_operation?->__invoke();
 		}
 		[ $result, $rejection ] = $this->without_rejection( $result );
-		if ( $store_failed && $this->failure( $result, 'inspect', 'credential_unavailable' ) ) {
-			$this->credential_store_unavailable();
+		if ( null !== $credential_failure && $this->failure( $result, 'inspect', 'credential_unavailable' ) ) {
+			$this->release_credential_unavailable( $credential_failure );
 		}
 		if ( $this->failure( $result, 'inspect', 'rate_limited' ) ) {
 			throw new RepositoryReleaseReadUnavailable(
@@ -652,6 +679,17 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		}
 	}
 
+	/**
+	 * Acquire a previously inspected GitHub release matching an exact v2 fingerprint.
+	 *
+	 * Shares the same rejection, rate-limit, cleanup, and local credential contract as
+	 * `acquire_release_one_shot()`.
+	 *
+	 * @throws InvalidArgumentException             When repository identity configuration is missing.
+	 * @throws RepositoryReleaseAcquisitionRejected When the release is invalid, changed, incompatible, or temporary artifact cleanup fails.
+	 * @throws RepositoryReleaseReadUnavailable     When the filesystem is unsupported, repository identity changed, local credentials fail, or the read is rate-limited/unavailable.
+	 * @throws RuntimeException                     When the operation guard aborts, the registrar/source is incompatible, or acquisition evidence is invalid.
+	 */
 	public function acquire_release(
 		string $package_type,
 		RepositoryReference $repository,
@@ -676,6 +714,14 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		)->artifact;
 	}
 
+	/**
+	 * Inspect and acquire one GitHub release in a single download pass.
+	 *
+	 * @throws InvalidArgumentException             When repository identity configuration is missing.
+	 * @throws RepositoryReleaseAcquisitionRejected When the release is invalid, changed, incompatible, or temporary artifact cleanup fails.
+	 * @throws RepositoryReleaseReadUnavailable     When the filesystem is unsupported, repository identity changed, local credentials fail, or the read is rate-limited/unavailable.
+	 * @throws RuntimeException                     When the operation guard aborts, the registrar/source is incompatible, or acquisition evidence is invalid.
+	 */
 	public function acquire_release_one_shot(
 		string $package_type,
 		RepositoryReference $repository,
@@ -715,8 +761,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			$this->filesystem_unsupported( 'acquisition' );
 		}
 
-		$store_failed = false;
-		$source       = $this->release_source( $package_type, $repository, $channel, true, $store_failed );
+		$credential_failure = null;
+		$source             = $this->release_source( $package_type, $repository, $channel, true, $credential_failure );
 		if ( ! is_callable( array( $source, 'acquire' ) ) ) {
 			throw new RuntimeException( 'The public release source is incompatible.' );
 		}
@@ -727,8 +773,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		$this->assert_operation_for_acquisition( $result );
 		if ( $this->failure( $this->without_rejection( $result )[0], 'acquire', 'invalid_configuration' ) ) {
 			// An older updater runtime rejects the opt-in; acquire again without it.
-			$store_failed = false;
-			$source       = $this->release_source( $package_type, $repository, $channel, false, $store_failed );
+			$credential_failure = null;
+			$source             = $this->release_source( $package_type, $repository, $channel, false, $credential_failure );
 			if ( ! is_callable( array( $source, 'acquire' ) ) ) {
 				throw new RuntimeException( 'The public release source is incompatible.' );
 			}
@@ -742,8 +788,8 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		if ( is_array( $result ) && 'failed' === ( $result['cleanup_status'] ?? null ) ) {
 			throw RepositoryReleaseAcquisitionRejected::cleanup_failed();
 		}
-		if ( $store_failed && $this->failure( $result, 'acquire', 'credential_unavailable' ) ) {
-			$this->credential_store_unavailable();
+		if ( null !== $credential_failure && $this->failure( $result, 'acquire', 'credential_unavailable' ) ) {
+			$this->release_credential_unavailable( $credential_failure );
 		}
 		if ( $this->failure( $result, 'acquire', 'rate_limited' ) ) {
 			throw new RepositoryReleaseReadUnavailable(
@@ -1133,44 +1179,52 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		};
 	}
 
-	private function release_access_token( RepositoryReference $repository, bool &$store_failed = false ): ?Closure {
+	private function release_access_token( RepositoryReference $repository, ?string &$credential_failure = null ): ?Closure {
 		if ( ! $repository->private && null === $repository->credential_id ) {
 			return null;
 		}
 
 		$resolved_id = $repository->credential_id;
-		return function () use ( &$resolved_id, &$store_failed ): string {
+		return function () use ( &$resolved_id, &$credential_failure ): string {
 			$this->assert_operation?->__invoke();
 			try {
 				$credential = $this->credentials->credential_material( $resolved_id );
 			} catch ( \Throwable ) {
 				$this->assert_operation?->__invoke();
-				$store_failed = true;
-				$this->credential_store_unavailable();
+				$credential_failure = 'credential_store_unavailable';
+				$this->release_credential_unavailable( 'credential_store_unavailable' );
 			}
 			$this->assert_operation?->__invoke();
 			if ( null !== $this->assert_operation ) {
 				$id = $credential['id'] ?? null;
 				if ( ! is_string( $id ) || '' === $id || ( null !== $resolved_id && $resolved_id !== $id ) ) {
-					throw new RuntimeException( 'The selected GitHub credential identity is unavailable.' );
+					$credential_failure = null === $credential ? 'credential_missing' : 'credential_format_invalid';
+					$this->release_credential_unavailable( $credential_failure );
 				}
 				$resolved_id = $id;
 			}
-			$token = is_array( $credential ) ? $credential['secret'] ?? null : null;
+			$token = is_array( $credential ) ? ( $credential['secret'] ?? null ) : null;
 			if ( ! is_string( $token ) || '' === trim( $token ) ) {
-				throw new RuntimeException( 'The selected GitHub credential is unavailable.', 400 );
+				$credential_failure = null === $credential ? 'credential_missing' : 'credential_format_invalid';
+				$this->release_credential_unavailable( $credential_failure );
 			}
 
-			return trim( $token );
+			$trimmed = trim( $token );
+			if ( strlen( $trimmed ) > 512 || 1 !== preg_match( '/\A[\x21-\x7e]+\z/D', $trimmed ) ) {
+				$credential_failure = 'credential_format_invalid';
+				$this->release_credential_unavailable( 'credential_format_invalid' );
+			}
+
+			return $trimmed;
 		};
 	}
 
-	private function release_source( string $package_type, RepositoryReference $repository, string $channel, bool $rejection_reasons = false, bool &$store_failed = false ): object {
+	private function release_source( string $package_type, RepositoryReference $repository, string $channel, bool $rejection_reasons = false, ?string &$credential_failure = null ): object {
 		$repository_id = $repository->provider_repository_id;
 		if ( null === $repository_id ) {
 			throw new InvalidArgumentException( 'The GitHub release service configuration is unavailable.' );
 		}
-		$arguments              = array( 'github', $package_type, $repository->locator, $repository_id, $channel, $this->release_access_token( $repository, $store_failed ) );
+		$arguments              = array( 'github', $package_type, $repository->locator, $repository_id, $channel, $this->release_access_token( $repository, $credential_failure ) );
 		$maximum_artifact_bytes = $this->maximum_artifact_bytes();
 		if ( null !== $maximum_artifact_bytes ) {
 			$arguments[] = $maximum_artifact_bytes;
@@ -1220,17 +1274,30 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 		try {
 			( $this->assert_operation )();
 		} catch ( \Throwable $abort ) {
-			$this->discard_rejected_artifact( $result );
+			if ( ! $this->discard_rejected_artifact( $result ) ) {
+				throw RepositoryReleaseAcquisitionRejected::cleanup_failed();
+			}
 			throw $abort;
 		}
 	}
 
-	private function credential_store_unavailable(): never {
+	/**
+	 * Surface a provider-known local credential failure as a typed ProviderFailure so
+	 * Core does not map it to generic `http_5xx`.
+	 */
+	private function release_credential_unavailable( string $reason ): never {
+		$message = match ( $reason ) {
+			'credential_store_unavailable' => 'The selected GitHub credential store is unavailable.',
+			'credential_format_invalid'    => 'The selected GitHub credential is invalid.',
+			default                        => 'The selected GitHub credential is unavailable.',
+		};
+		$code = 'credential_store_unavailable' === $reason ? 503 : 401;
+
 		throw new RepositoryReleaseReadUnavailable(
-			'The selected GitHub credential store is unavailable.',
-			503,
+			$message,
+			$code,
 			null,
-			new ProviderFailure( 'credential_store_unavailable' )
+			new ProviderFailure( $reason )
 		);
 	}
 
@@ -1380,6 +1447,14 @@ final class GitHubProvider implements RepositoryProvider, RepositoryPathInspecto
 			&& true === $result['ok'] && $code === $result['code'] && null === $result['retry_after'] && $cleanup_status === $result['cleanup_status'];
 	}
 
+	/**
+	 * Matches release-updater envelopes that indicate unavailable read access.
+	 *
+	 * The locked `ran/wp-release-updater` envelope combines remote HTTP 401/403/404
+	 * responses into `repository_access_unavailable`; local credential distinctions
+	 * (`credential_store_unavailable`, `credential_missing`, `credential_format_invalid`)
+	 * are intercepted earlier via `$credential_failure` before reaching this fallback.
+	 */
 	private function read_unavailable( mixed $result, string $operation ): bool {
 		return $this->failure( $result, $operation, 'credential_unavailable' )
 			|| $this->failure( $result, $operation, 'repository_access_unavailable' )

@@ -1207,6 +1207,66 @@ final class PublicReleaseResultMappingTest extends TestCase {
 		}
 	}
 
+	public function test_superseded_acquisition_reports_cleanup_failed_when_artifact_discard_fails_or_throws(): void {
+		$repository = new RepositoryReference( 'owner/example', '123456789', false, null );
+		foreach ( array( 'acquire', 'acquire_one_shot' ) as $method ) {
+			foreach ( array( 'returns_false', 'throws' ) as $failure_mode ) {
+				$path = $this->archive();
+				try {
+					$artifact = new PublicReleaseArtifactFixture(
+						$path,
+						'returns_false' === $failure_mode,
+						'throws' === $failure_mode
+					);
+					$active   = true;
+					$source   = new PublicReleaseSourceFixture(
+						$this->listing(),
+						$this->envelope( true, 'release_inspected', $this->facts(), 'complete' ),
+						$this->envelope(
+							true,
+							'release_acquired',
+							array(
+								'artifact' => $artifact,
+								'facts'    => $this->facts(),
+							),
+							'retained'
+						),
+						static function () use ( &$active ): void {
+							// Flip the guard false during acquisition so post-acquire guard check runs with a retained artifact.
+							$active = false;
+						}
+					);
+					$provider = GitHubProvider::create(
+						new RepositoryResolverSecretsStub(),
+						new EmptyAuthenticatedWebhookDeliveryEvidenceReader(),
+						new PublicReleaseRegistrarFixture( $source ),
+						operation_guard: static function () use ( &$active ): bool {
+							return $active;
+						}
+					);
+					self::assertInstanceOf( GitHubProvider::class, $provider );
+
+					try {
+						if ( 'acquire' === $method ) {
+							$provider->acquire_release( 'plugin', $repository, '42', 'v1.2.3', 'v2:' . str_repeat( 'b', 64 ), 'stable' );
+						} else {
+							$provider->acquire_release_one_shot( 'plugin', $repository, '42', 'v1.2.3', 'stable' );
+						}
+						self::fail( 'Failed discard during superseded ' . $method . ' (' . $failure_mode . ') must throw cleanup_failed.' );
+					} catch ( RepositoryReleaseAcquisitionRejected $rejection ) {
+						self::assertSame( RepositoryReleaseAcquisitionRejected::CLEANUP_FAILED, $rejection->reason, $method . ':' . $failure_mode );
+						self::assertStringNotContainsString( 'discard-exception-canary', $rejection->getMessage(), $method . ':' . $failure_mode );
+					}
+					self::assertSame( 1, $artifact->discard_calls, $method . ':' . $failure_mode );
+				} finally {
+					if ( is_file( $path ) ) {
+						unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- Exact temporary structural-artifact fixture fallback cleanup.
+					}
+				}
+			}
+		}
+	}
+
 	private function provider( PublicReleaseSourceFixture $source ): GitHubProvider {
 		return GitHubProvider::create( new RepositoryResolverSecretsStub(), new EmptyAuthenticatedWebhookDeliveryEvidenceReader(), new PublicReleaseRegistrarFixture( $source ) ); }
 	/**
@@ -1292,7 +1352,12 @@ final class PublicReleaseSourceFixture {
 	 * @param array<array-key,mixed> $inspect
 	 * @param array<array-key,mixed> $release_list
 	 */
-	public function __construct( private array $release_list, private array $inspect, private array $acquire ) {}
+	public function __construct(
+		private array $release_list,
+		private array $inspect,
+		private array $acquire,
+		private ?\Closure $on_acquire = null
+	) {}
 	/**
 	 * @return array<array-key,mixed>
 	 */
@@ -1315,16 +1380,26 @@ final class PublicReleaseSourceFixture {
 	public function acquire( string $id, string $tag, ?string $fingerprint = null ): array {
 		++$this->acquire_calls;
 		$this->last_acquire_fingerprint = $fingerprint;
+		if ( null !== $this->on_acquire ) {
+			( $this->on_acquire )();
+		}
 		return $this->acquire; }
 }
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- This concrete public-artifact test double belongs beside the custody or mapping contract it exercises.
 final class PublicReleaseArtifactFixture {
 	public int $discard_calls = 0;
 
-	public function __construct( private string $path, private bool $fail_first_discard = false ) {} public function inspect( callable $reader ): mixed {
+	public function __construct(
+		private string $path,
+		private bool $fail_first_discard = false,
+		private bool $throw_on_discard = false
+	) {} public function inspect( callable $reader ): mixed {
 		return $reader( $this->path );
 	} public function discard(): bool {
 		++$this->discard_calls;
+		if ( $this->throw_on_discard ) {
+			throw new \RuntimeException( 'discard-exception-canary' );
+		}
 		if ( $this->fail_first_discard && 1 === $this->discard_calls ) {
 			return false;
 		}

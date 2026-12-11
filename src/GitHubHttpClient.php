@@ -224,7 +224,7 @@ final class GitHubHttpClient {
 		}
 
 		$resolved = null;
-		foreach ( self::response_header_values( $response, 'retry-after' ) as $value ) {
+		foreach ( self::retry_after_values( $response ) as $value ) {
 			$seconds = self::rate_limit_integer( $value, self::MAX_RETRY_AFTER, true );
 			if ( null === $seconds ) {
 				$retry_at = self::parse_http_date( $value );
@@ -251,7 +251,7 @@ final class GitHubHttpClient {
 			return null;
 		}
 
-		foreach ( self::response_header_values( $response, 'x-ratelimit-reset' ) as $value ) {
+		foreach ( self::split_comma_values( self::response_header_values( $response, 'x-ratelimit-reset' ) ) as $value ) {
 			$reset = self::rate_limit_integer( $value, PHP_INT_MAX, false );
 			if ( null !== $reset ) {
 				return $reset;
@@ -364,6 +364,10 @@ final class GitHubHttpClient {
 			return false;
 		}
 
+		if ( is_object( $headers ) && is_callable( array( $headers, 'getValues' ) ) ) {
+			return null !== $headers->getValues( $header ) || null !== $headers->getValues( strtolower( $header ) );
+		}
+
 		if ( $headers instanceof \ArrayAccess ) {
 			return $headers->offsetExists( $header ) || $headers->offsetExists( strtolower( $header ) );
 		}
@@ -398,8 +402,9 @@ final class GitHubHttpClient {
 	}
 
 	/**
-	 * Return all string values carried by a response header, handling both scalar and
-	 * duplicate array-valued WordPress headers.
+	 * Return all string values carried by a response header, reading individual lines from
+	 * WordPress Requests header objects via getValues() when available so duplicate headers
+	 * are not lost to comma-joining.
 	 *
 	 * @return list<string>
 	 */
@@ -407,11 +412,21 @@ final class GitHubHttpClient {
 		if ( ! is_array( $response ) ) {
 			return array();
 		}
+
+		$headers = $response['headers'] ?? null;
+		if ( is_object( $headers ) && is_callable( array( $headers, 'getValues' ) ) ) {
+			$values = $headers->getValues( $header );
+			if ( null === $values ) {
+				$values = $headers->getValues( strtolower( $header ) );
+			}
+
+			return self::header_value_list( $values );
+		}
+
 		if ( function_exists( __NAMESPACE__ . '\\wp_remote_retrieve_header' ) || function_exists( 'wp_remote_retrieve_header' ) ) {
 			return self::header_value_list( wp_remote_retrieve_header( $response, $header ) );
 		}
 
-		$headers = $response['headers'] ?? array();
 		if ( is_array( $headers ) ) {
 			if ( array_key_exists( $header, $headers ) ) {
 				return self::header_value_list( $headers[ $header ] );
@@ -452,7 +467,7 @@ final class GitHubHttpClient {
 
 		$has_zero_remaining     = false;
 		$has_positive_remaining = false;
-		foreach ( self::response_header_values( $response, 'x-ratelimit-remaining' ) as $remaining ) {
+		foreach ( self::split_comma_values( self::response_header_values( $response, 'x-ratelimit-remaining' ) ) as $remaining ) {
 			$trimmed = trim( $remaining );
 			if ( '0' === $trimmed ) {
 				$has_zero_remaining = true;
@@ -482,7 +497,7 @@ final class GitHubHttpClient {
 	}
 
 	private static function has_valid_retry_after( mixed $response ): bool {
-		foreach ( self::response_header_values( $response, 'retry-after' ) as $value ) {
+		foreach ( self::retry_after_values( $response ) as $value ) {
 			$trimmed = trim( $value );
 			if ( '' === $trimmed ) {
 				continue;
@@ -493,6 +508,59 @@ final class GitHubHttpClient {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Extract individual Retry-After values even when a Requests header dictionary
+	 * joined repeated headers with commas, while keeping HTTP-date commas intact.
+	 *
+	 * @return list<string>
+	 */
+	private static function retry_after_values( mixed $response ): array {
+		$values = array();
+		foreach ( self::response_header_values( $response, 'retry-after' ) as $raw ) {
+			$trimmed = trim( $raw );
+			if ( '' === $trimmed ) {
+				continue;
+			}
+			if ( ! str_contains( $trimmed, ',' ) || null !== self::parse_http_date( $trimmed ) ) {
+				$values[] = $trimmed;
+				continue;
+			}
+			$parts = preg_split( '/,(?!\s*\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT)/', $trimmed );
+			if ( ! is_array( $parts ) ) {
+				$values[] = $trimmed;
+				continue;
+			}
+			foreach ( $parts as $part ) {
+				$candidate = trim( $part );
+				if ( '' !== $candidate ) {
+					$values[] = $candidate;
+				}
+			}
+		}
+
+		return $values;
+	}
+
+	/**
+	 * Split comma-joined numeric/token header lines into individual trimmed values.
+	 *
+	 * @param list<string> $raw_values
+	 * @return list<string>
+	 */
+	private static function split_comma_values( array $raw_values ): array {
+		$values = array();
+		foreach ( $raw_values as $raw ) {
+			foreach ( explode( ',', $raw ) as $part ) {
+				$trimmed = trim( $part );
+				if ( '' !== $trimmed ) {
+					$values[] = $trimmed;
+				}
+			}
+		}
+
+		return $values;
 	}
 
 	private static function parse_http_date( string $value ): ?DateTimeImmutable {
@@ -511,11 +579,15 @@ final class GitHubHttpClient {
 			return null;
 		}
 		$trimmed = trim( $value );
-		if ( 1 !== preg_match( '/\A[0-9]+\z/', $trimmed ) || '' === ltrim( $trimmed, '0' ) ) {
+		if ( 1 !== preg_match( '/\A[0-9]+\z/', $trimmed ) ) {
+			return null;
+		}
+		$normalized = ltrim( $trimmed, '0' );
+		if ( '' === $normalized ) {
 			return null;
 		}
 		$number = filter_var(
-			$trimmed,
+			$normalized,
 			FILTER_VALIDATE_INT,
 			array(
 				'options' => array(

@@ -1059,10 +1059,13 @@ final class RepositoryResolverTest extends TestCase {
 			self::assertSame( 90, $exception->failure->retry_after );
 		}
 
-		// partial_browse_result([], 503) carries ProviderFailure('http_timeout', 503) instead of bare RuntimeException.
-		$partial = new \ReflectionMethod( RepositoryBrowser::class, 'partial_browse_result' );
+		// Exhausted browse capacity before page 1 throws ProviderRequestFailed('http_timeout', 503) instead of bare RuntimeException.
+		$exhausted = RepositoryBrowseRequest::accessible( 'read-profile' );
+		for ( $call = 0; $call < RepositoryBrowseRequest::MAX_REMOTE_CALLS; ++$call ) {
+			$exhausted->claim_remote_call();
+		}
 		try {
-			$partial->invoke( $browser, array(), 503 );
+			$browser->browse( $exhausted );
 			self::fail( 'Empty partial browse must throw ProviderRequestFailed.' );
 		} catch ( ProviderRequestFailed $exception ) {
 			self::assertSame( 503, $exception->getCode() );

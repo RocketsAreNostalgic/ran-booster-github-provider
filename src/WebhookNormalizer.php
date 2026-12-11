@@ -17,6 +17,10 @@ use RAN\RepositoryProvider\WebhookNormalizer as WebhookNormalizerContract;
 use RAN\RepositoryProvider\WebhookRejected;
 use RAN\RepositoryProvider\WebhookRequest;
 
+/**
+ * GitHub inbound webhook verifier, push/ping event normalizer, and site-wide
+ * webhook readiness diagnostic for Booster Provider API 15.
+ */
 final readonly class WebhookNormalizer implements WebhookNormalizerContract {
 	private const MAX_EVENT_BYTES    = 64;
 	private const MAX_DELIVERY_BYTES = 191;

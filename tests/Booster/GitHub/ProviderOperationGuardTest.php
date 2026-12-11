@@ -483,16 +483,37 @@ final class ProviderOperationGuardTest extends TestCase {
 		}
 		self::assertCount( 2, \RAN\BoosterGitHubProvider\V1\repository_resolver_http_requests() );
 
-		// archive_authorizer() handles a credential array without a secret key cleanly without PHP warning.
-		$missing_secret_store = $this->createMock( ProviderCredentialStore::class );
-		$missing_secret_store->method( 'credential_material' )->willReturn( array( 'id' => 'broken' ) );
+		// prepare_archive() handles a credential array without a secret key cleanly without PHP warning.
+		\RAN\BoosterGitHubProvider\V1\repository_resolver_http_queue(
+			array(
+				$this->repository_response( true ),
+				array(
+					'response' => array( 'code' => 200 ),
+					'body'     => str_repeat( 'a', 40 ),
+				),
+			)
+		);
+		$missing_secret_lookups = 0;
+		$missing_secret_store   = $this->createMock( ProviderCredentialStore::class );
+		$missing_secret_store->method( 'credential_material' )->willReturnCallback(
+			static function () use ( &$missing_secret_lookups ): array {
+				++$missing_secret_lookups;
+				// First two lookups satisfy repository() and current_branch_head(); third lookup exercises archive_authorizer().
+				return $missing_secret_lookups < 3
+					? array(
+						'id'     => 'broken',
+						'secret' => 'synthetic-token',
+					)
+					: array( 'id' => 'broken' );
+			}
+		);
 		$authorizer_provider = $this->provider( static fn (): bool => true, $missing_secret_store );
-		$authorizer_method   = new \ReflectionMethod( GitHubProvider::class, 'archive_authorizer' );
 		try {
-			$authorizer_method->invoke( $authorizer_provider, new RepositoryReference( 'owner/example', '42', true, 'broken' ) );
+			$authorizer_provider->prepare_archive( new ArchiveRequest( new RepositoryReference( 'owner/example', '42', true, 'broken' ), 'main' ) );
 			self::fail( 'Missing secret key must fail closed without emitting a PHP warning.' );
 		} catch ( RuntimeException $failure ) {
 			self::assertSame( 'The selected GitHub credential is not configured.', $failure->getMessage() );
+			self::assertSame( 3, $missing_secret_lookups );
 		}
 
 		// Selection loss mid-pagination propagates the guard failure instead of returning a partial branch list.
